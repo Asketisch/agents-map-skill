@@ -30,33 +30,33 @@ git clone https://github.com/Asketisch/agents-map-skill ~/.claude/skills/agents-
 /agents-map
 ```
 
-模式参数可省略,由项目现状自动推断:没有任何 AGENTS.md 走 init,已有体系走 sync。sync 会先输出漂移报告、按用户授权逐条精确编辑,不全文重写;audit 只读,输出报告与提案;代码搬移只发生在显式批准的门禁阶段(restructure)。主动 `/agents-map` 之外,同一轮新增至少 2 个源文件或新子目录时,先跑 `bash scripts/check_agents_docs.sh --structure`;输出里没有 `[ERROR]`、`[warn]`、`[struct]` 则跳过,不改文档、不搬代码。
+模式参数可省略,由项目现状自动推断:没有任何 AGENTS.md 走 init,已有体系走 sync。四个阶段均支持传入可选 `scope_dir`(`/agents-map sync packages/core`)将工作限定在大型仓库的特定子域。sync 会先输出漂移报告、按用户授权逐条精确编辑,不全文重写;audit 只读,输出报告与提案;代码搬移只发生在显式批准的门禁阶段(restructure)。主动 `/agents-map` 之外,同一轮新增至少 2 个源文件或新子目录时,先跑 `bash <skill-dir>/scripts/check_agents_docs.sh --structure --paths <变动路径>`;输出里没有 `[ERROR]`、`[warn]`、`[struct]` 则跳过,不改文档、不搬代码。
 
 ## 三种模式 + 一个门禁阶段
 
 **init —— 首次建档 / 补齐缺失层** —— 扫描项目形态与量级,逐节点评估容量得出目标树形,再自底向上生成:
 
 ```
-/agents-map init
+/agents-map init [scope_dir]
 ```
 
-成员篇/目录篇是真正的内容源,层篇提炼速览,根篇只留导航表和「代码改动 → 同步更新」映射表。生成后跑自检脚本,再随机抽篇逐断言回查代码(反猜测)。
+成员篇/目录篇是真正的内容源,层篇提炼速览,根篇只留导航表和「代码改动 → 同步更新」映射表(模块 >15 时可将细粒度映射下沉至组篇)。大型项目(>20 候选篇或 >100k 加权代码量)采用分阶段建档:先落根与一级路由骨架,再按子域分批下钻。生成后跑自检脚本,再随机抽篇逐断言回查代码(反猜测)。
 
-**sync —— 按 diff 同步漂移** —— 以各篇最近一次提交为独立参考锚,把其后的代码变更路由到该更新的篇与节:
-
-```
-/agents-map sync
-```
-
-三层信号(结构性 → 映射表 → 断言比对)逐条定位;构建产物和 submodule 镜像目录在排除名单里,绝不代改;不确定的漂移会列为待审。
-
-**audit —— 健康体检与结构演进** —— 不依赖 git diff 的全量检查,只读:
+**sync —— 按 diff 同步漂移** —— 优先通过 `agents_map_tools.sh sync-plan` 以各篇最近一次提交为独立基线批量收集 diff,将变更路由到该更新的篇与节:
 
 ```
-/agents-map audit
+/agents-map sync [scope_dir]
 ```
 
-查链接、行数提示、根篇可达性,外加「高变更目录 × 文档新鲜度」矩阵揪出沉默漂移;`--structure` 还做**代码位置体检**:文件扇出、目录扇出、根目录杂物、错位文件、碎目录、兄弟不对称、测试落点漂移、文档位置断言脱节。输出下拆/上合/归位建议。建议不自动执行,经确认后由 init 或 sync 落地;涉及代码位置的是搬移提案,交给 restructure。
+三层信号(结构性 → 分级映射表 → 断言比对)逐条定位;构建产物、`.gitignore` 忽略目录与 submodule 镜像目录在排除名单里,绝不代改;不确定的漂移与映射表腐烂行会列为待审。
+
+**audit —— 健康体检与结构演进** —— 不依赖 git diff 的全量或局部(`scope_dir`)检查,只读:
+
+```
+/agents-map audit [scope_dir]
+```
+
+查链接、行数提示、根篇可达性、`CLAUDE.md` 非指针冲突,外加 `agents_map_tools.sh audit-metrics` 产出的「高变更目录 × 文档新鲜度」矩阵与加权代码量;`--structure` 还做**代码位置体检**:文件扇出、目录扇出、根目录杂物、错位文件、碎目录/壳目录、兄弟不对称、测试落点漂移、文档位置断言脱节。输出下拆/上合/归位建议。建议不自动执行,经确认后由 init 或 sync 落地;涉及代码位置的是搬移提案,交给 restructure。
 
 **restructure —— 代码归位与重组(需批准)** —— 目录平铺源文件过多(约 >20),或直接子目录过多(约 >15)时,单靠文档枚举违背渐进披露的初衷;文件住错层/错域、根目录散件堆积时,同理该动的是位置本身:
 
@@ -81,17 +81,48 @@ audit 或此命令产出**搬移提案**(文件或子目录→目标位置,逐�
 - **多形态适配** —— Rust、JS/TS、Python、Go、JVM、.NET、Swift、C/C++、PHP、Ruby 按 manifest 识别形态并替换词汇;多语言仓库按子树分别识别。文档语言跟随目标项目,不默认套中文。这些生态共用同一套篇型骨架,没有各自独立的实测行数。
 - **硬规则** —— 只断言代码中实际存在的内容,不写推测性文档;submodule 镜像里的 AGENTS.md 永不编辑。
 
+## 大型项目工程配置与 CI 门禁
+
+在大型多语言仓库中,可在仓库根放置可选的 `.agents-map.json` 持久化项目级例外与阈值覆写:
+
+```json
+{
+  "exclude_dirs": ["generated", "third_party"],
+  "structure_exclude_dirs": ["pages", "icons"],
+  "ignore_structure_paths": ["src/legacy/flat_handlers"],
+  "ignore_stale_paths": ["docs/generated/*"],
+  "thresholds": {
+    "root_max_lines": 200,
+    "doc_max_lines": 130,
+    "min_sources": 20,
+    "root_max_sources": 10,
+    "max_child_dirs": 15
+  }
+}
+```
+
+也可在 PR / CI 中接入零 LLM 消耗的静态门禁,避免多人协作下映射表与文档悄然漂移:
+
+```yaml
+- name: Check AGENTS.md map & PR drift
+  run: |
+    bash path/to/agents-map/scripts/agents_map_tools.sh ci-check \
+      --base origin/main --format github .
+```
+
 ## 文档
 
 | 文档 | 内容 |
 |------|------|
 | [SKILL.md](SKILL.md) | skill 主定义:Phase 0 推断、三个模式与 restructure 阶段的完整流程 |
-| [references/templates.md](references/templates.md) | 四种 AGENTS.md 篇型骨架与形态→词汇映射 |
-| [references/splitting.md](references/splitting.md) | 形态识别与动态拆分规则、行数预算、阈值标定 |
+| [references/templates.md](references/templates.md) | 四种 AGENTS.md 篇型骨架(含分级映射与反水词规则)、形态→词汇映射 |
+| [references/splitting.md](references/splitting.md) | 形态识别与动态拆分规则、分阶段建档、行数预算、阈值标定 |
 | [references/layout.md](references/layout.md) | 代码位置体检:位置清单、信号目录、提案分级与判定纪律 |
-| [references/sync-routing.md](references/sync-routing.md) | sync 的三层信号路由算法与噪声排除黑名单 |
-| [references/restructure.md](references/restructure.md) | 代码搬移协议:聚类取证、批准门、执行与回滚、语言机制、禁移清单 |
-| [scripts/check_agents_docs.sh](scripts/check_agents_docs.sh) | 体系自检脚本:链接/行数/章节/索引闭合 + 代码位置信号(`--structure`) |
+| [references/sync-routing.md](references/sync-routing.md) | sync 的三层信号路由算法、分级路由表与噪声排除黑名单 |
+| [references/restructure.md](references/restructure.md) | 代码搬移协议:聚类取证、批准门、执行与回滚、语言机制、大团队禁移清单 |
+| [scripts/check_agents_docs.sh](scripts/check_agents_docs.sh) | 体系自检脚本:链接/行数/章节/索引闭合/`CLAUDE.md` 冲突 + 增量位置信号(`--structure --paths --json`) |
+| [scripts/agents_map_tools.sh](scripts/agents_map_tools.sh) | 确定性工具链:`sync-plan` / `audit-metrics` / `ci-check` |
+| [evals/README.md](evals/README.md) | 任务效果与路由准确率基准评测方案设计 |
 
 ## 仓库
 
@@ -100,4 +131,4 @@ audit 或此命令产出**搬移提案**(文件或子目录→目标位置,逐�
 
 ## 验证与局限
 
-运行 `python3 -m unittest discover -s tests` 检查基础场景。同步锚点和语义路由均为启发式，不能证明文档没有漂移；浅克隆或缺少历史时需要完整审查。尚未完成跨工具兼容性和任务效果的实测。
+运行 `python3 -m unittest discover -s tests` 检查校验器与工具链夹具。同步锚点和语义路由均为启发式，不能证明文档没有漂移；浅克隆或缺少历史时需要完整审查。跨工具兼容性仍在持续验证，任务收益评测见 [evals/README.md](evals/README.md)。

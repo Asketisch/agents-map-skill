@@ -30,33 +30,33 @@ Then run it inside the target project:
 /agents-map
 ```
 
-The mode argument can be omitted and is inferred from the project's state: no AGENTS.md anywhere → init; an existing system → sync. Sync first prints a drift report and only applies precise edits after you confirm — no full rewrites; audit is read-only and outputs reports and proposals; code moves happen only in an explicitly approved gated phase (restructure). Apart from an explicit `/agents-map`, adding at least two source files or a new subdirectory in the same turn first runs `bash scripts/check_agents_docs.sh --structure`; if the output has no `[ERROR]`, `[warn]`, or `[struct]`, the check is skipped and nothing is edited or moved.
+The mode argument can be omitted and is inferred from the project's state: no AGENTS.md anywhere → init; an existing system → sync. All stages also accept an optional `scope_dir` (`/agents-map sync packages/core`) to limit work to a subsystem in large repositories. Sync first prints a drift report and only applies precise edits after you confirm — no full rewrites; audit is read-only and outputs reports and proposals; code moves happen only in an explicitly approved gated phase (restructure). Apart from an explicit `/agents-map`, adding at least two source files or a new subdirectory in the same turn first runs `bash <skill-dir>/scripts/check_agents_docs.sh --structure --paths <changed_paths>`; if the output has no `[ERROR]`, `[warn]`, or `[struct]`, the check is skipped and nothing is edited or moved.
 
 ## Three Modes + One Gated Phase
 
 **init — first-time build / fill in missing layers** — scans the project's shape and scale, evaluates each directory node's capacity to derive a target tree, then generates bottom-up:
 
 ```
-/agents-map init
+/agents-map init [scope_dir]
 ```
 
-Member/directory files are the real content sources; layer files distill overviews; the root file keeps only a navigation table and a "code change → files to update" mapping table. After generation it runs the check script and spot-reverifies assertions against code (anti-guessing).
+Member/directory files are the real content sources; layer files distill overviews; the root file keeps only a navigation table and a "code change → files to update" mapping table (or delegates fine-grained rows to group files when modules >15). Large repos (>20 candidate docs or >100k weighted LOC) build in phases: root and top-level routing skeleton first, then leaf docs per domain. After generation it runs the check script and spot-reverifies assertions against code (anti-guessing).
 
-**sync — converge drift along the diff** — uses each document’s last commit as its own heuristic baseline and routes subsequent code changes to the {file, section} that needs updating:
-
-```
-/agents-map sync
-```
-
-Three signal layers (structural → mapping table → assertion comparison) locate each change; build artifacts and submodule mirrors are on the exclusion list and never edited; uncertain findings are reported for review.
-
-**audit — health report and structural evolution** — a full check that does not depend on git diff, read-only:
+**sync — converge drift along the diff** — runs `agents_map_tools.sh sync-plan` to collect each document's independent baseline and diff in batch, routing changes to the `{file, section}` that needs updating:
 
 ```
-/agents-map audit
+/agents-map sync [scope_dir]
 ```
 
-Checks links, line budgets and root reachability, plus a "high-churn directories × doc freshness" matrix to catch silent drift; `--structure` also runs a **code-location audit**: file fan-out, directory fan-out, root clutter, misplaced files, lonely directories, sibling asymmetry, test-placement drift, stale documented paths. Outputs split-down / merge-up / relocation suggestions. Suggestions are never executed automatically; after confirmation, init or sync applies them — anything touching code location becomes a move proposal handed to restructure.
+Three signal layers (structural → hierarchical mapping tables → assertion comparison) locate each change; build artifacts, `.gitignore` directories, and submodule mirrors are excluded and never edited; uncertain findings and stale mapping rows are reported for review.
+
+**audit — health report and structural evolution** — a full or scoped (`scope_dir`) check that does not depend on git diff, read-only:
+
+```
+/agents-map audit [scope_dir]
+```
+
+Checks links, line budgets, root reachability, and non-pointer `CLAUDE.md` conflicts, plus `agents_map_tools.sh audit-metrics` for a "high-churn directories × doc freshness" matrix and weighted LOC; `--structure` also runs a **code-location audit**: file fan-out, directory fan-out, root clutter, misplaced files, lonely/shell directories, sibling asymmetry, test-placement drift, stale documented paths. Outputs split-down / merge-up / relocation suggestions. Suggestions are never executed automatically; after confirmation, init or sync applies them — anything touching code location becomes a move proposal handed to restructure.
 
 **restructure — relocate and regroup code (approval-gated)** — when a directory holds too many flattened source files (~>20), or too many direct subdirectories (~>15), a long enumeration doc would betray progressive disclosure; the same applies when files live in the wrong layer/domain or the repo root collects stray sources — what should change is the location itself:
 
@@ -81,17 +81,48 @@ Infinite subdivision must stay drillable: each file is 40–130 lines with one n
 - **Multi-shape fit** — Rust, JS/TS, Python, Go, JVM, .NET, Swift, C/C++, PHP and Ruby are recognized from their manifests and swap in their own vocabulary; polyglot repos are recognized per subtree. Doc language follows the target project rather than defaulting to Chinese. These ecosystems share one set of file skeletons; they do not each have a separately measured line budget.
 - **Hard rules** — only assert what actually exists in the code, no speculative docs; AGENTS.md inside submodule mirrors is never edited.
 
+## Large-Repo Configuration & CI Gate
+
+In large polyglot repositories, place an optional `.agents-map.json` at the repo root to persist project-specific exclusions and threshold overrides:
+
+```json
+{
+  "exclude_dirs": ["generated", "third_party"],
+  "structure_exclude_dirs": ["pages", "icons"],
+  "ignore_structure_paths": ["src/legacy/flat_handlers"],
+  "ignore_stale_paths": ["docs/generated/*"],
+  "thresholds": {
+    "root_max_lines": 200,
+    "doc_max_lines": 130,
+    "min_sources": 20,
+    "root_max_sources": 10,
+    "max_child_dirs": 15
+  }
+}
+```
+
+You can also run a zero-LLM static gate in PR / CI pipelines to catch broken links and unsynced mapping rules early:
+
+```yaml
+- name: Check AGENTS.md map & PR drift
+  run: |
+    bash path/to/agents-map/scripts/agents_map_tools.sh ci-check \
+      --base origin/main --format github .
+```
+
 ## Documentation
 
 | Document | Contents |
 |------|------|
 | [SKILL.md](SKILL.md) | Skill definition: Phase 0 inference, the three modes and the restructure phase |
-| [references/templates.md](references/templates.md) | Four AGENTS.md file skeletons and the shape→vocabulary mapping |
-| [references/splitting.md](references/splitting.md) | Shape detection, dynamic splitting rules, line budgets, threshold calibration |
+| [references/templates.md](references/templates.md) | Four AGENTS.md file skeletons (hierarchical mapping & anti-bloat rules) and shape→vocabulary mapping |
+| [references/splitting.md](references/splitting.md) | Shape detection, dynamic splitting rules, phased init, line budgets, threshold calibration |
 | [references/layout.md](references/layout.md) | Code-location audit: location inventory, signal catalog, proposal tiers, judgment discipline |
-| [references/sync-routing.md](references/sync-routing.md) | Sync's three-layer signal routing algorithm and noise exclusion blacklist |
-| [references/restructure.md](references/restructure.md) | Code-move protocol: evidence clustering, approval gate, execution and rollback, per-language mechanics, never-move list |
-| [scripts/check_agents_docs.sh](scripts/check_agents_docs.sh) | System check script: links / line budgets / sections / index closure + code-location signals (`--structure`) |
+| [references/sync-routing.md](references/sync-routing.md) | Sync's three-layer signal routing algorithm, hierarchical mapping, and noise exclusion blacklist |
+| [references/restructure.md](references/restructure.md) | Code-move protocol: evidence clustering, approval gate, execution/rollback, per-language mechanics, large-team guardrails |
+| [scripts/check_agents_docs.sh](scripts/check_agents_docs.sh) | System check script: links / line budgets / index closure / `CLAUDE.md` conflicts + scoped location signals (`--structure --paths --json`) |
+| [scripts/agents_map_tools.sh](scripts/agents_map_tools.sh) | Deterministic engineering CLI: `sync-plan` / `audit-metrics` / `ci-check` |
+| [evals/README.md](evals/README.md) | Benchmark & outcome evaluation protocol |
 
 ## Repository
 
@@ -100,4 +131,4 @@ Infinite subdivision must stay drillable: each file is 40–130 lines with one n
 
 ## Verification and limitations
 
-Run `python3 -m unittest discover -s tests` for checker fixtures. Sync baselines and semantic routing are heuristics, not proof that documentation is current. Shallow or missing history requires a full review. Cross-tool compatibility and task outcomes have not been validated. The checker requires Bash and Python 3.
+Run `python3 -m unittest discover -s tests` for checker and tool suite fixtures. Sync baselines and semantic routing are heuristics, not proof that documentation is current. Shallow or missing history requires a full review. Cross-tool compatibility and empirical task outcomes are tracked in [evals/README.md](evals/README.md).

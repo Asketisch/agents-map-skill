@@ -70,8 +70,11 @@
 
 - 生成代码(`*.pb.*`、codegen 目录产物)、lockfile、vendor、submodule 内容;
 - DB 迁移文件(**文件名顺序即契约**);
+- 框架文件即路由 / 自动发现目录:Next.js / Nuxt 的 `pages/` 与 `app/`、Rails/Django 约定目录、K8s/Helm manifests 目录等(目录结构本身就是运行时路由契约,可在 `.agents-map.json` 加入 `structure_exclude_dirs`);
 - 构建入口 / root bin:各语言的构建入口(Cargo `[[bin]]`、`package.json` 的 main/bin、Go `cmd/*/main.go`、JVM 的 `main` 类、.NET 启动项目、C/C++ 构建系统点名的入口、Composer `bin`、gemspec executables);
-- 被外部路径字符串钉住的文件:对每个候选文件 `git grep -F <文件名/路径>` 过一遍 `.github/`、`Dockerfile*`、CI 配置、systemd unit、资源加载器,命中即标"路径被外部引用"并默认排除;
+- 被外部路径字符串钉住的文件:对每个候选文件 `git grep -F <文件名/路径>` 过一遍 `.github/`、`Dockerfile*`、CI 配置、systemd unit、资源加载器,以及工作区构建清单(`Cargo.toml` members、`pnpm-workspace.yaml`、`settings.gradle*`、`*.sln`、`BUILD.bazel`),命中即标"路径被外部或构建清单引用"并纳入同步范围或默认排除;
+- **跨团队 `CODEOWNERS` 边界(大型项目)**:先检查仓库 `.github/CODEOWNERS` / `CODEOWNERS`;凡跨团队/跨 owner 归属的文件或目录搬移,必须在提案风险栏标高风险并默认**仅提案**,须双方 owner 确认;
+- **活跃分支冲突窗口提醒**:涉及核心高 churn 目录或大规模目录分层前,提醒用户注意团队并行 PR 合并冲突风险(建议选择低合并窗口或拆分小批次落地);
 - 测试与源码**同目录共存惯例**(Go `_test.go`、colocated `*.test.ts`)不属于禁移,而是**测试跟随其源码同批搬移**,永不拆散。
 
 ## 7. 文档跟随

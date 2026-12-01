@@ -43,7 +43,13 @@
 
 系数表是**先验**,需依据实测审查。
 
-统计命令(tokei 表列序:Language Files Lines Blanks Comments Code,cloc 同理取 Code):
+统计命令优先使用确定性工具（自动探测 `tokei --output json`,缺失时退回内置同权重近似统计，单次扫描全仓各目录子树）:
+
+```bash
+bash <skill-dir>/scripts/agents_map_tools.sh audit-metrics [--scope <dir>] <repo>
+```
+
+手工核对或无工具脚本时,可使用 `tokei` / `cloc` 或 NUL 安全扩展名统计:
 
 ```bash
 tokei <node> 2>/dev/null | awk '/^Total|^Artifacts|^-/{exit} $6 ~ /^[0-9,]+$/ {gsub(/,/,"",$6); print $1, $6}' | \
@@ -59,10 +65,10 @@ print(int(s))'
 
 ```bash
 git ls-files <node> | awk -F. 'NF>1{c[$NF]++}END{for(k in c)print c[k],k}'   # 各扩展名文件数
-git ls-files <node> | xargs wc -l | tail -1                                     # 总量(未加权)
+git ls-files -z <node> | xargs -0 wc -l | tail -1                             # 总量(未加权,兼容含空格路径)
 ```
 
-未加权口径下阈值放宽:报告里写明「建议装 tokei 复核」。
+未加权口径下阈值放宽:报告里写明「建议装 tokei 复核」。项目可在 `.agents-map.json` 中按实际语言生态覆写 `thresholds`（`root_max_lines`, `doc_max_lines`, `min_sources`, `root_max_sources`, `max_child_dirs`）。
 
 合并(反向)触发:节点子树收缩到 **<10k 加权代码量且 <2 个有内容的子节点**,或其下所有子篇合计 <40 行 → 子篇收回父篇表格一行。功能子目录收缩到 **<3 个源文件**时同理,是塌缩节点。**目录合回同样是代码搬移**,走 restructure 门禁执行,不经 sync。护栏:子节点 <2 时不设篇层;**只为「会漂移的边界」拆**,纯转发无契约的中间层不加篇。
 
@@ -92,11 +98,11 @@ sync 永不移动代码。错位文件、根目录杂物、碎目录等其余位
 
 ## 第二步:规模统计
 
-优先 `tokei` / `cloc`;没有则:
+优先 `bash <skill-dir>/scripts/agents_map_tools.sh audit-metrics <repo>`;没有则手工统计:
 
 ```bash
-git ls-files -z | xargs -0 wc -l | tail -1                    # 总量
-for d in <候选节点目录>; do git ls-files "$d" | xargs wc -l | tail -1; done   # 各节点子树量
+git ls-files -z | xargs -0 wc -l | tail -1                                        # 总量
+for d in <候选节点目录>; do git ls-files -z "$d" | xargs -0 wc -l | tail -1; done   # 各节点子树量
 ```
 
 记录:每节点子树加权代码量、直接子目录数、直接平铺源文件数、每子树公开条目数。公开条目只数入口面,不把每个源文件都算进去:
@@ -147,6 +153,14 @@ walk(节点=仓库根, 父篇=无):
 | 路由篇(任意深度的非叶节点) | 40–130 |
 | 叶子篇(成员/目录) | 40–90 |
 | 多仓路由篇(模板 D) | ≤120 |
+
+## 大型仓库分阶段建档(Phased / Scoped Init)
+
+当 `audit-metrics` 评估全仓超过 ~20 篇候选文档或 >100k 加权代码量时,严禁在单轮内一次性生成全部分层文档(极易因上下文压缩丢失精确断言):
+
+1. **Phase 1(骨架层)**:生成根篇 `AGENTS.md` + 一级组路由篇(模板 B),先覆盖最高频改动或公开契约边界最密集的核心域;根篇映射表只写一级域与跨切面规则。
+2. **Phase 2(局部下钻)**:按业务域或目录分批执行 `/agents-map init <subdir>`,由近及远补齐叶子篇,并视需要把组内细粒度映射表写回对应组篇。
+3. **验证口径**:每批建档结束后立刻跑 `bash <skill-dir>/scripts/check_agents_docs.sh <repo>`,确保全图可达、无死链后再进下一批。
 
 ## 无 git / 全新项目
 
