@@ -1,9 +1,12 @@
+import json
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 CHECK = Path(__file__).resolve().parents[1] / 'scripts/check_agents_docs.sh'
+
 
 class CheckerTests(unittest.TestCase):
     def run_check(self, root, *args):
@@ -18,7 +21,7 @@ class CheckerTests(unittest.TestCase):
             (child / 'AGENTS.md').write_text('# Local instructions\n')
             result = self.run_check(root)
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertNotIn('[warn ]', result.stdout)
+            self.assertNotIn('[warn]', result.stdout)
 
     def test_broken_and_unreachable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -53,12 +56,12 @@ class CheckerTests(unittest.TestCase):
             root = self.make_flat(tmp, 21)
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIn('[struct ] pkg: 21', result.stdout)
+            self.assertIn('[struct] pkg: 21', result.stdout)
 
     def test_structure_silent_below_threshold(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.run_check(self.make_flat(tmp, 10), '--structure')
-            self.assertNotIn('[struct ]', result.stdout)
+            self.assertNotIn('[struct]', result.stdout)
 
     def test_structure_excludes_tests_generated_and_colocated(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -71,17 +74,17 @@ class CheckerTests(unittest.TestCase):
                 (root / 'pkg' / f'f{i}_test.py').write_text('x = 1\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertNotIn('[struct ]', result.stdout)
+            self.assertNotIn('[struct]', result.stdout)
 
     def test_structure_off_by_default(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.make_flat(tmp, 21)
             plain = self.run_check(root)
-            self.assertNotIn('[struct ]', plain.stdout)
+            self.assertNotIn('[struct]', plain.stdout)
             full = self.run_check(root, '--structure')
-            self.assertIn('[struct ]', full.stdout)
+            self.assertIn('[struct]', full.stdout)
             self.assertEqual(
-                [line for line in full.stdout.splitlines() if '[struct ]' not in line],
+                [line for line in full.stdout.splitlines() if '[struct]' not in line],
                 plain.stdout.splitlines())
 
     def test_structure_flags_root_clutter(self):
@@ -92,7 +95,7 @@ class CheckerTests(unittest.TestCase):
                 (root / f'script{i}.py').write_text('x = 1\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIn('[struct ] .: 仓库根直接平铺 12', result.stdout)
+            self.assertIn('[struct] .: 仓库根直接平铺 12', result.stdout)
 
     def test_structure_flags_lonely_dir_but_spares_entries_nested_and_uniform(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -107,11 +110,12 @@ class CheckerTests(unittest.TestCase):
                 (root / parent / name).write_text('x = 1\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIn('[struct ] lonely:', result.stdout)
-            self.assertIn('[struct ] hub/odd', result.stdout)  # 多文件目录旁的孤挂子目录应并入引用者
-            self.assertNotIn('[struct ] cmd', result.stdout)  # 构建入口不算孤儿
-            self.assertNotIn('[struct ] wrap/deep:', result.stdout)  # 有源子孙不算孤儿
-            self.assertNotIn('[struct ] features', result.stdout)  # 兄弟多为单文件属本地惯例
+            self.assertIn('[struct] lonely:', result.stdout)
+            self.assertIn('[struct] hub/odd', result.stdout)  # 多文件目录旁的孤挂子目录应并入引用者
+            self.assertIn('[struct] wrap: 仅含单个子目录(deep)的壳目录', result.stdout)
+            self.assertNotIn('[struct] cmd', result.stdout)  # 构建入口不算孤儿
+            self.assertNotIn('[struct] wrap/deep:', result.stdout)  # 有源子孙不算孤儿
+            self.assertNotIn('[struct] features', result.stdout)  # 兄弟多为单文件属本地惯例
 
     def test_structure_skips_hidden_and_artifact_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -123,7 +127,7 @@ class CheckerTests(unittest.TestCase):
                     (root / parent / f'f{i}.js').write_text('x = 1\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertNotIn('[struct ]', result.stdout)
+            self.assertNotIn('[struct]', result.stdout)
 
     def test_structure_reports_stale_backtick_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -164,7 +168,7 @@ class CheckerTests(unittest.TestCase):
                 '# Root\n\n`pnpm tauri dev`\n`<repo>/src`\n`目录/子目录`\n`docs/*`\n`vendor/x/y.py`\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertNotIn('[struct ]', result.stdout)
+            self.assertNotIn('[struct]', result.stdout)
 
     def test_structure_root_at_threshold_is_silent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,7 +178,7 @@ class CheckerTests(unittest.TestCase):
                 (root / f'script{i}.py').write_text('x = 1\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertNotIn('[struct ]', result.stdout)
+            self.assertNotIn('[struct]', result.stdout)
             self.assertNotIn('仓库根', result.stdout)
 
     def test_structure_keeps_source_dirs_that_only_share_an_artifact_prefix(self):
@@ -186,7 +190,7 @@ class CheckerTests(unittest.TestCase):
                 (root / 'distribution' / f'f{i}.py').write_text('x = 1\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIn('[struct ] distribution:', result.stdout)
+            self.assertIn('[struct] distribution:', result.stdout)
 
     def test_structure_ignores_fenced_backtick_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -209,8 +213,8 @@ class CheckerTests(unittest.TestCase):
                     (child / 'a.py').write_text('x = 1\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIn('[struct ] wide: 16 个直接子目录', result.stdout)
-            self.assertNotIn('[struct ] ok:', result.stdout)
+            self.assertIn('[struct] wide: 16 个直接子目录', result.stdout)
+            self.assertNotIn('[struct] ok:', result.stdout)
 
     def test_nested_overload_under_overloaded_parent_is_reported(self):
         # 回归:旧版在上层超载时截断下钻,嵌套的平铺目录(如 zhuye-tools/src/builtins)被藏起来。
@@ -231,9 +235,9 @@ class CheckerTests(unittest.TestCase):
                 (inner / f'g{j}.py').write_text('x = 1\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIn('[struct ] packed: 21 个直接源文件', result.stdout)
-            self.assertIn('[struct ] packed: 16 个直接子目录', result.stdout)
-            self.assertIn('[struct ] packed/m0/inner: 21 个直接源文件', result.stdout)
+            self.assertIn('[struct] packed: 21 个直接源文件', result.stdout)
+            self.assertIn('[struct] packed: 16 个直接子目录', result.stdout)
+            self.assertIn('[struct] packed/m0/inner: 21 个直接源文件', result.stdout)
 
     def test_cargo_bin_single_file_is_not_a_lonely_dir(self):
         # 回归:src/bin/*.rs 是 Cargo 自动发现的构建目标,不是碎目录。
@@ -246,6 +250,7 @@ class CheckerTests(unittest.TestCase):
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertNotIn('crates/t/src/bin', result.stdout)
+            self.assertNotIn('壳目录', result.stdout)
 
     def test_rust_tests_submodule_file_is_not_source(self):
         # 回归:load/tests.rs 只是测试子模块,不能把 load/ 当成单源文件目录。
@@ -260,7 +265,7 @@ class CheckerTests(unittest.TestCase):
             self.assertNotIn('crates/c/src/load', result.stdout)
 
     def test_non_bin_single_file_dir_still_flagged(self):
-        # 对照:普通单文件目录仍要报,避免把豁免放得太宽。
+        # 对照:普通单文件目录仍要报,且不把 crates/ 与 crates/t/ 误报为壳目录。
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'AGENTS.md').write_text('# Root\n')
@@ -269,7 +274,200 @@ class CheckerTests(unittest.TestCase):
             (root / 'crates/t/src/lonely/util.rs').write_text('fn u() {}\n')
             result = self.run_check(root, '--structure')
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIn('[struct ] crates/t/src/lonely: 单源文件目录', result.stdout)
+            self.assertIn('[struct] crates/t/src/lonely: 单源文件目录', result.stdout)
+            self.assertNotIn('壳目录', result.stdout)
+
+    def test_config_file_overrides_thresholds_and_exclusions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'AGENTS.md').write_text('# Root\n\n`docs/generated/api.md`\n')
+            (root / 'pages').mkdir()
+            for i in range(25):
+                (root / 'pages' / f'p{i}.tsx').write_text('export default 1;\n')
+            (root / 'legacy').mkdir()
+            for i in range(22):
+                (root / 'legacy' / f'l{i}.py').write_text('x = 1\n')
+            (root / 'small').mkdir()
+            for i in range(6):
+                (root / 'small' / f's{i}.py').write_text('x = 1\n')
+            (root / '.agents-map.json').write_text(json.dumps({
+                'structure_exclude_dirs': ['pages'],
+                'ignore_structure_paths': ['legacy'],
+                'ignore_stale_paths': ['docs/generated/*'],
+                'thresholds': {'min_sources': 5},
+            }))
+            result = self.run_check(root, '--structure')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn('pages', result.stdout)
+            self.assertNotIn('legacy', result.stdout)
+            self.assertNotIn('docs/generated/api.md', result.stdout)
+            self.assertIn('[struct] small: 6 个直接源文件(>5)', result.stdout)
+
+    def test_default_scan_skips_hidden_and_venv_worktrees(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'AGENTS.md').write_text('# Root\n')
+            for noisy in ('.venv/lib/pkg', '.worktrees/feat', 'out/tmp'):
+                (root / noisy).mkdir(parents=True)
+                (root / noisy / 'AGENTS.md').write_text('[Broken](missing.md)\n')
+            result = self.run_check(root)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn('无法从根篇访问', result.stdout)
+            self.assertNotIn('死链', result.stdout)
+
+    def test_respects_gitignore_for_structure_and_docs(self):
+        if not shutil.which('git'):
+            self.skipTest('git not available')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(['git', 'init'], cwd=root, check=True, capture_output=True)
+            (root / '.gitignore').write_text('custom_gen/\n')
+            (root / 'AGENTS.md').write_text('# Root\n')
+            (root / 'custom_gen').mkdir()
+            (root / 'custom_gen/AGENTS.md').write_text('# Ignored\n')
+            for i in range(25):
+                (root / 'custom_gen' / f'g{i}.py').write_text('x = 1\n')
+            result = self.run_check(root, '--structure')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn('custom_gen', result.stdout)
+            self.assertNotIn('无法从根篇访问', result.stdout)
+
+    def test_paths_scope_filters_legacy_noise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'AGENTS.md').write_text('[Ok](features/AGENTS.md)\n\n`ghost/root_old.py`\n')
+            (root / 'legacy').mkdir()
+            for i in range(25):
+                (root / 'legacy' / f'old{i}.py').write_text('x = 1\n')
+            (root / 'features/ok').mkdir(parents=True)
+            (root / 'features/AGENTS.md').write_text('# Features\n')
+            (root / 'features/ok/a.ts').write_text('export const a = 1;\n')
+            (root / 'features/ok/b.ts').write_text('export const b = 2;\n')
+            (root / 'features/over').mkdir(parents=True)
+            for i in range(22):
+                (root / 'features/over' / f'h{i}.ts').write_text('export const x = 1;\n')
+
+            clean = self.run_check(root, '--structure', '--paths', 'features/ok/a.ts')
+            self.assertEqual(clean.returncode, 0, clean.stdout)
+            self.assertNotIn('legacy', clean.stdout)
+            self.assertNotIn('features/over', clean.stdout)
+            self.assertIn('ghost/root_old.py', clean.stdout)  # 祖先链根篇仍可检查失效路径
+
+            scoped = self.run_check(root, '--structure', '--paths', 'features/over')
+            self.assertEqual(scoped.returncode, 0, scoped.stdout)
+            self.assertIn('[struct] features/over: 22', scoped.stdout)
+            self.assertNotIn('legacy', scoped.stdout)
+
+    def test_structure_works_without_agents_docs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'flat').mkdir()
+            for i in range(22):
+                (root / 'flat' / f'f{i}.py').write_text('x = 1\n')
+            plain = self.run_check(root)
+            self.assertEqual(plain.returncode, 1)
+            struct_only = self.run_check(root, '--structure')
+            self.assertEqual(struct_only.returncode, 0, struct_only.stdout)
+            self.assertIn('[struct] flat: 22', struct_only.stdout)
+
+    def test_camel_case_test_files_excluded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'AGENTS.md').write_text('# Root\n')
+            pkg = root / 'src/main/java/com/acme'
+            pkg.mkdir(parents=True)
+            for i in range(25):
+                (pkg / f'Service{i}Test.java').write_text('class T {}\n')
+                (pkg / f'Handler{i}Tests.cs').write_text('class T {}\n')
+                (pkg / f'Api{i}IT.java').write_text('class T {}\n')
+            result = self.run_check(root, '--structure')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn('[struct]', result.stdout)
+
+    def test_stale_path_edge_cases_urls_ranges_cli_and_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'pkg').mkdir()
+            (root / 'pkg/real.py').write_text('x = 1\n')
+            (root / 'shared').mkdir()
+            (root / 'shared/util.py').write_text('y = 2\n')
+            (root / 'pkg/AGENTS.md').write_text(
+                '# Pkg\n\n'
+                '`https://example.com/a/b.html`\n'
+                '`--config=cfg/app.yaml`\n'
+                '`pkg/real.py:10-25`\n'
+                '`pkg/real.py:10:4`\n'
+                '`pkg/real.py#L3-L9`\n'
+                '`../shared/util.py`\n'
+                '`../shared/missing.py`\n'
+                '`crates/deleted_dir/`\n'
+                '`@acme/ui`\n'
+            )
+            (root / 'AGENTS.md').write_text('[Pkg](pkg/AGENTS.md)\n')
+            result = self.run_check(root, '--structure')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn('example.com', result.stdout)
+            self.assertNotIn('cfg/app.yaml', result.stdout)
+            self.assertNotIn('pkg/real.py', result.stdout)
+            self.assertNotIn('shared/util.py', result.stdout)
+            self.assertNotIn('@acme/ui', result.stdout)
+            self.assertIn('位置断言失效 -> ../shared/missing.py', result.stdout)
+            self.assertIn('位置断言失效 -> crates/deleted_dir', result.stdout)
+
+    def test_claude_md_conflict_detection_and_pointer_exemption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'AGENTS.md').write_text('[Sub](sub/AGENTS.md)\n')
+            (root / 'CLAUDE.md').write_text('@AGENTS.md\n')
+            (root / 'sub').mkdir()
+            (root / 'sub/AGENTS.md').write_text('# Sub\n')
+            (root / 'sub/CLAUDE.md').write_text('\n'.join(f'Rule {i}' for i in range(10)) + '\n')
+            result = self.run_check(root)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('sub/CLAUDE.md: 与 sub/AGENTS.md 并存且非精简指针', result.stdout)
+            self.assertNotIn('CLAUDE.md: 与 AGENTS.md 并存', result.stdout)
+
+    def test_reference_style_links_checked_and_traversed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'sub').mkdir()
+            (root / 'sub/AGENTS.md').write_text('# Sub\n')
+            (root / 'AGENTS.md').write_text(
+                '[Sub Guide][sub-ref]\n\n[sub-ref]: sub/AGENTS.md\n'
+            )
+            result = self.run_check(root)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn('无法从根篇访问', result.stdout)
+
+    def test_multi_repo_workspace_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'AGENTS.md').write_text('[Repo A](repoA/)\n[Repo B](repoB/AGENTS.md)\n')
+            for name in ('repoA', 'repoB'):
+                (root / name / '.git').mkdir(parents=True)
+                (root / name / 'AGENTS.md').write_text('# Subrepo\n')
+                (root / name / 'internal').mkdir()
+                (root / name / 'internal/AGENTS.md').write_text('[Broken](missing.md)\n')
+            result = self.run_check(root, '--json')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload['multi_repo_workspace'])
+            self.assertEqual(payload['doc_count'], 1)
+            self.assertEqual(payload['errors'], [])
+
+    def test_json_output_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_flat(tmp, 21)
+            result = self.run_check(root, '--structure', '--json')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            data = json.loads(result.stdout)
+            self.assertEqual(data['doc_count'], 1)
+            self.assertEqual(len(data['errors']), 0)
+            self.assertTrue(any(item['kind'] == 'file_fanout' for item in data['structure']))
+
+
+if __name__ == '__main__':
+    unittest.main()
 
 if __name__ == '__main__':
     unittest.main()
