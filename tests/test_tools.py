@@ -79,9 +79,13 @@ class ToolsTests(unittest.TestCase):
             (root / 'groups/billing/api').mkdir(parents=True)
             (root / 'groups/auth/api/login.py').write_text('def login(): pass\n')
             (root / 'groups/billing/api/pay.py').write_text('def pay(): pass\n')
+            (root / '.github/workflows').mkdir(parents=True)
+            (root / '.github/workflows/ci.yml').write_text('name: CI\n')
+            (root / 'groups/AGENTS.md').write_text('# Groups\n')
             (root / 'groups/auth/AGENTS.md').write_text(
                 '# Auth\n\n| 代码改动 | 同步更新 |\n|---|---|\n'
-                '| `api/**` | [groups/auth/AGENTS.md](AGENTS.md) |\n'
+                '| `api/*.py` | [groups/AGENTS.md](../AGENTS.md) |\n'
+                '| `/.github/workflows/` | [groups/auth/AGENTS.md](AGENTS.md) |\n'
             )
             (root / 'groups/billing/AGENTS.md').write_text('# Billing\n')
             (root / 'AGENTS.md').write_text(
@@ -92,15 +96,86 @@ class ToolsTests(unittest.TestCase):
 
             (root / 'groups/auth/api/login.py').write_text('def login_v2(): pass\n')
             (root / 'groups/billing/api/pay.py').write_text('def pay_v2(): pass\n')
+            (root / '.github/workflows/ci.yml').write_text('name: Updated CI\n')
             git(root, 'add', '.')
             git(root, 'commit', '-m', 'change both')
 
             res = self.run_tools('sync-plan', '--scope', 'groups/auth', '--json', str(root))
             self.assertEqual(res.returncode, 0, res.stderr)
             plan = json.loads(res.stdout)
-            docs = {t['doc'] for t in plan['targets']}
-            self.assertEqual(docs, {'groups/auth/AGENTS.md'})
-            self.assertTrue(any(r.startswith('mapping:groups/auth/AGENTS.md') for r in plan['targets'][0]['reasons']))
+            docs = {t['doc']: t for t in plan['targets']}
+            self.assertEqual(set(docs), {'groups/AGENTS.md', 'groups/auth/AGENTS.md'})
+            self.assertTrue(docs['groups/AGENTS.md']['outside_scope'])
+            self.assertFalse(docs['groups/auth/AGENTS.md']['outside_scope'])
+            self.assertIn('mapping:groups/auth/AGENTS.md#L5', docs['groups/AGENTS.md']['reasons'])
+            self.assertEqual(plan['stale_mapping_rows'], [])
+
+            res = self.run_tools('sync-plan', '--json', str(root))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            docs = {t['doc']: t for t in json.loads(res.stdout)['targets']}
+            self.assertIn('mapping:groups/auth/AGENTS.md#L6', docs['groups/auth/AGENTS.md']['reasons'])
+
+            res = self.run_tools('audit-metrics', '--scope', 'groups/auth/api', '--json', str(root))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            freshness = {row['doc']: row for row in json.loads(res.stdout)['freshness_matrix']}
+            owner = freshness['groups/auth/AGENTS.md']
+            self.assertTrue(owner['outside_scope'])
+            self.assertEqual(owner['commits_in_window'], 2)
+
+    def test_sync_plan_reports_cross_scope_mapping_from_targets_own_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git(root, 'init', '-b', 'main')
+            (root / 'api').mkdir()
+            (root / 'sdk').mkdir()
+            first_source = root / 'api/first.py'
+            second_source = root / 'api/second.py'
+            first_source.write_text('first = 1\n')
+            second_source.write_text('second = 1\n')
+            (root / 'api/AGENTS.md').write_text('# API\n')
+            sdk_doc = root / 'sdk/AGENTS.md'
+            sdk_doc.write_text('# SDK\n')
+            (root / 'AGENTS.md').write_text(
+                '# Root\n\n| 代码改动 | 同步更新 |\n|---|---|\n'
+                '| `api/*.py` | [SDK](sdk/AGENTS.md) |\n'
+            )
+            git(root, 'add', '.')
+            git(root, 'commit', '-m', 'baseline')
+            first_source.write_text('first = 2\n')
+            sdk_doc.write_text('# SDK\n\nReviewed API changes.\n')
+            git(root, 'commit', '-am', 'change API and review SDK docs')
+            sdk_baseline = git(root, 'rev-parse', 'HEAD').stdout.strip()
+            second_source.write_text('second = 2\n')
+            git(root, 'commit', '-am', 'change API again')
+
+            result = self.run_tools('sync-plan', '--scope', 'api', '--json', str(root))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            by_doc = {t['doc']: t for t in json.loads(result.stdout)['targets']}
+            self.assertCountEqual(by_doc['api/AGENTS.md']['matched_changes'], ['api/first.py', 'api/second.py'])
+            sdk = by_doc['sdk/AGENTS.md']
+            self.assertTrue(sdk['outside_scope'])
+            self.assertEqual(sdk['baseline'], sdk_baseline)
+            self.assertEqual(sdk['matched_changes'], ['api/second.py'])
+            self.assertIn('mapping:AGENTS.md#L5', sdk['reasons'])
+
+    def test_sync_plan_includes_index_changes_canceled_in_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git(root, 'init', '-b', 'main')
+            source = root / 'app.py'
+            source.write_text('x = 1\n')
+            (root / 'AGENTS.md').write_text('# Map\n')
+            git(root, 'add', '.')
+            git(root, 'commit', '-m', 'base')
+
+            source.write_text('x = 2\n')
+            git(root, 'add', 'app.py')
+            source.write_text('x = 1\n')
+
+            result = self.run_tools('sync-plan', '--json', str(root))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            targets = json.loads(result.stdout)['targets']
+            self.assertEqual([(t['doc'], t['matched_changes']) for t in targets], [('AGENTS.md', ['app.py'])])
 
     def test_sync_plan_non_git_degrades_gracefully(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -189,22 +264,81 @@ class ToolsTests(unittest.TestCase):
             self.assertEqual(strict_res.returncode, 1)
             self.assertIn('::error file=a/AGENTS.md', strict_res.stdout)
 
+    def test_ci_check_fails_on_invalid_refs_or_inconsistent_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git(root, 'init', '-b', 'main')
+            doc = root / 'AGENTS.md'
+            doc.write_text('# Map\n')
+            git(root, 'add', '.')
+            git(root, 'commit', '-m', 'base')
+            git(root, 'checkout', '-b', 'feature')
+            doc.write_text('# Map\n\n[Missing](docs/missing.md)\n')
+            git(root, 'commit', '-am', 'introduce broken link')
+            git(root, 'checkout', 'main')
+
+            for refs in (
+                ('--base', 'missing'),
+                ('--base', 'main', '--head', 'missing'),
+                ('--base', 'main', '--head', 'feature'),
+            ):
+                with self.subTest(refs=refs):
+                    res = self.run_tools('ci-check', *refs, '--strict-mapping', '--format', 'json', str(root))
+                    self.assertEqual(res.returncode, 1, res.stderr)
+                    self.assertEqual(json.loads(res.stdout)['blocking_errors'][0]['kind'], 'git_diff')
+            self.assertEqual(git(root, 'branch', '--show-current').stdout.strip(), 'main')
+
+            git(root, 'checkout', 'feature')
+            res = self.run_tools('ci-check', '--base', 'main', '--head', 'feature', '--format', 'json', str(root))
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertEqual(json.loads(res.stdout)['blocking_errors'][0]['kind'], 'broken_link')
+
+            doc.write_text('# Map\n')
+            res = self.run_tools('ci-check', '--base', 'main', '--format', 'json', str(root))
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertEqual(json.loads(res.stdout)['blocking_errors'][0]['kind'], 'git_diff')
+
     def test_large_repo_performance_benchmark(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            git(root, 'init', '-b', 'main')
             # 模拟大型 monorepo：50 模块 × 10 子目录 × 5 文件 = 2,500+ 文件，500+ 目录，51 篇 AGENTS.md
             nav_lines = ['# Root Map\n']
+            mapping_lines = ['\n| 代码改动 | 同步更新 |', '|---|---|']
+            modules = []
             for m in range(50):
                 mod_dir = root / f'packages/mod_{m:02d}'
                 mod_dir.mkdir(parents=True)
-                nav_lines.append(f'- [mod_{m:02d}](packages/mod_{m:02d}/AGENTS.md)')
+                modules.append(mod_dir)
+                rel = mod_dir.relative_to(root).as_posix()
+                nav_lines.append(f'- [mod_{m:02d}]({rel}/AGENTS.md)')
+                mapping_lines.append(f'| `{rel}/**` | [模块]({rel}/AGENTS.md) |')
                 (mod_dir / 'AGENTS.md').write_text(f'# Mod {m}\n\n`sub_00/file_0.ts`\n')
                 for s in range(10):
                     sub_dir = mod_dir / f'sub_{s:02d}'
                     sub_dir.mkdir()
                     for f in range(5):
                         (sub_dir / f'file_{f}.ts').write_text(f'export const v_{f} = {f};\n')
-            (root / 'AGENTS.md').write_text('\n'.join(nav_lines) + '\n')
+            (root / 'AGENTS.md').write_text('\n'.join(nav_lines + mapping_lines) + '\n')
+            git(root, 'add', '.')
+            git(root, 'commit', '-m', 'baseline')
+            for mod_dir in modules[:10]:
+                doc = mod_dir / 'AGENTS.md'
+                doc.write_text(doc.read_text() + '\nContract reviewed.\n')
+                git(root, 'commit', '-m', 'review module', '--', str(doc))
+            for mod_dir in modules:
+                (mod_dir / 'sub_00/file_0.ts').write_text('export const v_0 = 99;\n')
+            git(root, 'commit', '-am', 'change modules')
+
+            t0 = time.monotonic()
+            sync = self.run_tools('sync-plan', '--json', str(root))
+            elapsed_sync = time.monotonic() - t0
+            self.assertEqual(sync.returncode, 0, sync.stderr)
+            plan = json.loads(sync.stdout)
+            self.assertEqual(len({b['commit'] for b in plan['baselines'].values()}), 11)
+            self.assertEqual(len(plan['targets']), 50)
+            self.assertEqual(plan['stale_mapping_rows'], [])
+            self.assertLess(elapsed_sync, 5.0, f'sync-plan too slow: {elapsed_sync:.2f}s')
 
             t0 = time.monotonic()
             chk = self.run_tools('audit-metrics', '--json', str(root))

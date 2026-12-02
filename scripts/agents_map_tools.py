@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from bisect import bisect_left
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -235,9 +236,9 @@ def is_excluded_rel_path(rel_posix: str, repo_filter: RepoFilter) -> bool:
 
 def glob_to_regex(pattern: str) -> re.Pattern:
     """将常见路径 glob（含 ** 与尾部 /）编译为正则。"""
-    pat = pattern.strip().lstrip('./')
+    pat = pattern.strip().removeprefix('./').removeprefix('/')
     if pat.endswith('/'):
-        return re.compile('^' + re.escape(pat) + '.*$')
+        pat += '**'
     if '*' not in pat and '?' not in pat:
         # 既匹配精确文件也匹配以此命名的目录前缀
         return re.compile('^' + re.escape(pat) + '(?:/.*)?$')
@@ -322,8 +323,13 @@ def parse_mapping_tables(root: Path, docs: list[Path]) -> list[dict]:
                             if patterns and targets:
                                 normalized_pats = []
                                 for p in patterns:
-                                    p_clean = p.strip().lstrip('./')
-                                    if doc_dir_rel and not p_clean.startswith(doc_dir_rel + '/') and (doc.parent / p_clean.rstrip('/*')).exists():
+                                    p_clean = p.strip()
+                                    root_relative = p_clean.startswith('/')
+                                    explicit_local = p_clean.startswith('./')
+                                    p_clean = p_clean.removeprefix('./').removeprefix('/')
+                                    if doc_dir_rel and not root_relative and (
+                                        explicit_local or (p_clean != doc_dir_rel and not p_clean.startswith(doc_dir_rel + '/'))
+                                    ):
                                         p_clean = f'{doc_dir_rel}/{p_clean}'
                                     normalized_pats.append({
                                         'raw': p,
@@ -400,18 +406,30 @@ def _collect_tracked_files(root: Path, repo_filter: RepoFilter) -> list[str]:
     return out
 
 
+def _pattern_matches_tracked_file(pattern: dict, tracked_files: list[str]) -> bool:
+    prefix = re.split(r'[*?]', pattern['effective'], maxsplit=1)[0]
+    for index in range(bisect_left(tracked_files, prefix), len(tracked_files)):
+        path = tracked_files[index]
+        if not path.startswith(prefix):
+            break
+        if pattern['regex'].match(path):
+            return True
+    return False
+
+
 def _collect_local_changes(root: Path, has_head: bool, repo_filter: RepoFilter) -> tuple[list[dict], list[dict]]:
     """收集暂存、未暂存与未跟踪的本地变更。"""
     changes = []
     submodule_changes = []
     if has_head:
-        res = _run_git(root, ['diff', '--raw', '-z', '--find-renames=40%', 'HEAD'], binary=True)
-        if res and res.returncode == 0:
-            for item in parse_git_diff_raw(res.stdout):
-                if item['is_submodule']:
-                    submodule_changes.append(item)
-                elif not is_excluded_rel_path(item['new_path'], repo_filter):
-                    changes.append(item)
+        for diff_args in (['--cached', 'HEAD'], []):
+            res = _run_git(root, ['diff', '--raw', '-z', '--find-renames=40%', *diff_args, '--'], binary=True)
+            if res and res.returncode == 0:
+                for item in parse_git_diff_raw(res.stdout):
+                    if item['is_submodule']:
+                        submodule_changes.append(item)
+                    elif not is_excluded_rel_path(item['new_path'], repo_filter):
+                        changes.append(item)
         untracked = _run_git(root, ['ls-files', '--others', '--exclude-standard', '-z'], binary=True)
         if untracked and untracked.returncode == 0:
             for raw in untracked.stdout.split(b'\x00'):
@@ -451,6 +469,13 @@ def _path_in_scope(rel_posix: str, scope_prefix: str | None) -> bool:
     return rel_posix == scope_prefix or rel_posix.startswith(scope_prefix + '/')
 
 
+def _doc_relevant_to_scope(doc_rel: str, scope_prefix: str | None) -> bool:
+    doc_dir = Path(doc_rel).parent.as_posix()
+    return _path_in_scope(doc_dir, scope_prefix) or (
+        scope_prefix is not None and (doc_dir == '.' or _path_in_scope(scope_prefix, doc_dir))
+    )
+
+
 def _collect_doc_index(root: Path, repo_filter: RepoFilter) -> tuple[list[Path], list[str], dict[str, str]]:
     """发现全仓 AGENTS.md 并返回 (路径列表, 相对路径列表, {目录相对路径: 文档相对路径})。"""
     all_docs = discover_agents_docs(root, repo_filter)
@@ -460,14 +485,6 @@ def _collect_doc_index(root: Path, repo_filter: RepoFilter) -> tuple[list[Path],
         for rel in all_doc_rels
     }
     return all_docs, all_doc_rels, doc_dirs
-
-
-def _record_submodules(subs: list[dict], seen: set[tuple[str, str]], out: list[dict]) -> None:
-    for sub in subs:
-        key = (sub['new_path'], sub['status'])
-        if key not in seen:
-            seen.add(key)
-            out.append(sub)
 
 
 def _route_change_signals(
@@ -481,7 +498,7 @@ def _route_change_signals(
     new_p = change['new_path']
     old_p = change['old_path']
     status = change['status']
-    dir_keys = set(doc_dirs.keys())
+    dir_keys = doc_dirs.keys()
     hits: list[tuple[str, str, dict]] = []
 
     anc_dir = nearest_agents_doc(new_p, dir_keys)
@@ -537,9 +554,14 @@ def compute_sync_plan(
     all_docs, all_doc_rels, doc_dirs = _collect_doc_index(root, repo_filter)
     baselines = batch_doc_baselines(root, all_doc_rels) if git_info['has_head'] else {rel: None for rel in all_doc_rels}
     local_changes, local_submodules = _collect_local_changes(root, git_info['has_head'], repo_filter)
-    tracked_files = _collect_tracked_files(root, repo_filter)
+    tracked_files = sorted(_collect_tracked_files(root, repo_filter))
     mapping_rules = parse_mapping_tables(root, all_docs)
 
+    unique_patterns = {pat['effective']: pat for rule in mapping_rules for pat in rule['patterns']}
+    pattern_matches = {
+        effective: _pattern_matches_tracked_file(pattern, tracked_files)
+        for effective, pattern in unique_patterns.items()
+    }
     stale_mapping_rows = [
         {
             'source_doc': rule['source_doc'],
@@ -549,28 +571,21 @@ def compute_sync_plan(
         }
         for rule in mapping_rules
         for pat_info in rule['patterns']
-        if not any(pat_info['regex'].match(f) for f in tracked_files)
+        if not pattern_matches[pat_info['effective']]
     ]
-
-    anchor_diffs: dict[str, dict] = {}
-    if git_info['has_head']:
-        anchors_to_fetch = {base_ref} if base_ref else {
-            b['commit'] for b in baselines.values() if b and b.get('commit')
-        }
-        for anchor in sorted(anchors_to_fetch):
-            res = _run_git(root, ['diff', '--raw', '-z', '--find-renames=40%', f'{anchor}..HEAD'], binary=True)
-            items, subs = [], []
-            if res and res.returncode == 0:
-                for entry in parse_git_diff_raw(res.stdout):
-                    if entry['is_submodule']:
-                        subs.append(entry)
-                    elif not is_excluded_rel_path(entry['new_path'], repo_filter):
-                        items.append(entry)
-            anchor_diffs[anchor] = {'changes': items, 'submodules': subs}
 
     routed_targets: dict[str, dict] = {}
     submodule_events: list[dict] = []
     seen_sub_keys: set[tuple[str, str]] = set()
+
+    def record_submodule(change: dict) -> None:
+        new_p, old_p = change['new_path'], change['old_path']
+        if not _path_in_scope(new_p, scope_prefix) and not (old_p and _path_in_scope(old_p, scope_prefix)):
+            return
+        key = (new_p, change['status'])
+        if key not in seen_sub_keys:
+            seen_sub_keys.add(key)
+            submodule_events.append(change)
 
     def ensure_target(doc_rel: str) -> dict:
         if doc_rel not in routed_targets:
@@ -587,13 +602,13 @@ def compute_sync_plan(
             }
         return routed_targets[doc_rel]
 
-    def apply_change(change: dict, doc_candidates: set[str] | None = None) -> None:
+    def apply_change(change: dict, rules: list[dict], doc_candidates: set[str] | None = None) -> None:
         new_p, old_p = change['new_path'], change['old_path']
         if new_p == 'AGENTS.md' or new_p.endswith('/AGENTS.md'):
             return
         if scope_prefix and not _path_in_scope(new_p, scope_prefix) and not (old_p and _path_in_scope(old_p, scope_prefix)):
             return
-        for doc_rel, reason, meta in _route_change_signals(change, root, doc_dirs, mapping_rules, include_ancestor_signal=True):
+        for doc_rel, reason, meta in _route_change_signals(change, root, doc_dirs, rules, include_ancestor_signal=True):
             if doc_candidates is not None and doc_rel not in doc_candidates:
                 continue
             entry = ensure_target(doc_rel)
@@ -608,38 +623,44 @@ def compute_sync_plan(
                 entry['renames'].append(rn)
 
     if git_info['has_head']:
+        docs_by_anchor: dict[str, set[str] | None] = {}
+        no_baseline_docs = 0
         if base_ref:
-            diff_pack = anchor_diffs[base_ref]
-            for ch in diff_pack['changes']:
-                apply_change(ch)
-            _record_submodules(diff_pack['submodules'], seen_sub_keys, submodule_events)
+            docs_by_anchor[base_ref] = None
         else:
-            docs_by_anchor: dict[str, set[str]] = {}
-            no_baseline_docs: set[str] = set()
+            # 规则或跨目录重命名可把作用域内变更路由到仓库任意文档，并按其自身基线取 diff。
             for rel, info in baselines.items():
                 if info and info.get('commit'):
                     docs_by_anchor.setdefault(info['commit'], set()).add(rel)
                 else:
-                    no_baseline_docs.add(rel)
-            for anchor, doc_set in docs_by_anchor.items():
-                diff_pack = anchor_diffs[anchor]
-                for ch in diff_pack['changes']:
-                    apply_change(ch, doc_candidates=doc_set)
-                _record_submodules(diff_pack['submodules'], seen_sub_keys, submodule_events)
-            if no_baseline_docs:
-                git_info['limitations'].append(
-                    f'{len(no_baseline_docs)} 篇文档无历史提交基线（未提交或浅克隆），需结合完整审查'
-                )
+                    no_baseline_docs += 1
+        if no_baseline_docs:
+            git_info['limitations'].append(
+                f'{no_baseline_docs} 篇文档无历史提交基线（未提交或浅克隆），需结合完整审查'
+            )
+        for anchor, doc_candidates in docs_by_anchor.items():
+            rules = mapping_rules if doc_candidates is None else [
+                rule for rule in mapping_rules if doc_candidates.intersection(rule['targets'])
+            ]
+            res = _run_git(root, ['diff', '--raw', '-z', '--find-renames=40%', f'{anchor}..HEAD', '--'], binary=True)
+            if not res or res.returncode != 0:
+                git_info['limitations'].append(f'无法读取基线 {anchor} 至 HEAD 的变更，需结合完整审查')
+                continue
+            for entry in parse_git_diff_raw(res.stdout):
+                if entry['is_submodule']:
+                    record_submodule(entry)
+                elif not is_excluded_rel_path(entry['new_path'], repo_filter):
+                    apply_change(entry, rules, doc_candidates)
 
     for ch in local_changes:
-        apply_change(ch)
-    _record_submodules(local_submodules, seen_sub_keys, submodule_events)
+        apply_change(ch, mapping_rules)
+    for ch in local_submodules:
+        record_submodule(ch)
 
     targets_list = []
     for doc_rel in sorted(routed_targets.keys()):
-        if scope_prefix and not _path_in_scope(doc_rel, scope_prefix) and doc_rel != 'AGENTS.md':
-            continue
         item = routed_targets[doc_rel]
+        item['outside_scope'] = not _path_in_scope(doc_rel, scope_prefix)
         item['reasons'] = sorted(item['reasons'])
         targets_list.append(item)
 
@@ -836,7 +857,7 @@ def compute_audit_metrics(
                 if parent_rel not in commit_dirs_seen:
                     dir_churn[parent_rel] = dir_churn.get(parent_rel, 0) + 1
                     commit_dirs_seen.add(parent_rel)
-                anc_dir = nearest_agents_doc(tok, set(doc_dirs.keys()))
+                anc_dir = nearest_agents_doc(tok, doc_dirs.keys())
                 if anc_dir is not None:
                     drel = doc_dirs[anc_dir]
                     rec = doc_churn[drel]
@@ -851,7 +872,7 @@ def compute_audit_metrics(
 
     freshness_matrix = []
     for rel, rec in doc_churn.items():
-        if scope_prefix and not _path_in_scope(rel, scope_prefix) and rel != 'AGENTS.md':
+        if not _doc_relevant_to_scope(rel, scope_prefix):
             continue
         lag_days = None
         if rec['last_code_timestamp'] and rec['doc_timestamp']:
@@ -861,6 +882,7 @@ def compute_audit_metrics(
             lag_days = round((now_ts - rec['last_code_timestamp']) / 86400, 1)
         freshness_matrix.append({
             'doc': rel,
+            'outside_scope': not _path_in_scope(rel, scope_prefix),
             'commits_in_window': rec['commits_in_window'],
             'commits_after_doc': rec['commits_after_doc'],
             'unique_files_touched': len(rec['files_touched']),
@@ -872,7 +894,7 @@ def compute_audit_metrics(
     )
 
     top_churn_dirs = [
-        {'dir': d, 'commits': c, 'nearest_doc': doc_dirs.get(nearest_agents_doc(d + '/x', set(doc_dirs.keys())) or '', None)}
+        {'dir': d, 'commits': c, 'nearest_doc': doc_dirs.get(nearest_agents_doc(d + '/x', doc_dirs.keys()) or '', None)}
         for d, c in sorted(dir_churn.items(), key=lambda kv: kv[1], reverse=True)[:top]
     ]
 
@@ -931,12 +953,42 @@ def compute_audit_metrics(
     }
 
 
-def _detect_default_base(root: Path) -> str:
+def _resolve_commit(root: Path, ref: str) -> str | None:
+    res = _run_git(root, ['rev-parse', '--verify', '--end-of-options', f'{ref}^{{commit}}'])
+    return res.stdout.strip() if res and res.returncode == 0 else None
+
+
+def _detect_default_base(root: Path) -> str | None:
     for ref in ('origin/main', 'origin/master', 'main', 'master', 'HEAD~1'):
-        res = _run_git(root, ['rev-parse', '--verify', ref])
-        if res and res.returncode == 0:
+        if _resolve_commit(root, ref):
             return ref
-    return 'HEAD'
+    return None
+
+
+def _collect_ci_diff(root: Path, base_ref: str | None, head_ref: str) -> tuple[str | None, list[dict], str | None]:
+    base_commit = _resolve_commit(root, base_ref) if base_ref else None
+    if not base_commit:
+        return None, [], f'无法解析 PR 基准 {base_ref or "(未找到默认基准)"}，请获取基准分支并检查 --base'
+    head_commit = _resolve_commit(root, head_ref)
+    if not head_commit:
+        return None, [], f'无法解析 PR 目标 {head_ref}，请检查 --head'
+    if head_commit != _resolve_commit(root, 'HEAD'):
+        return None, [], f'PR 目标 {head_ref} 与工作树当前提交不同，请在所选提交的干净工作树中运行检查'
+    status = _run_git(root, ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=all'], binary=True)
+    if not status or status.returncode != 0:
+        return None, [], '无法验证 PR 工作树状态'
+    if status.stdout:
+        return None, [], 'PR 工作树包含本地变更，请在所选提交的干净工作树中运行检查'
+
+    # 使用 merge-base，排除 PR 分叉后基准分支新增的提交。
+    merge_base = _run_git(root, ['merge-base', base_commit, head_commit])
+    if not merge_base or merge_base.returncode != 0 or not merge_base.stdout.strip():
+        return None, [], f'无法找到 {base_ref} 与 {head_ref} 的共同祖先，请检查引用并获取完整历史'
+    diff_base = merge_base.stdout.strip()
+    diff = _run_git(root, ['diff', '--raw', '-z', '--find-renames=40%', diff_base, head_commit, '--'], binary=True)
+    if not diff or diff.returncode != 0:
+        return diff_base, [], f'无法读取 {base_ref} 至 {head_ref} 的 PR 变更'
+    return diff_base, parse_git_diff_raw(diff.stdout), None
 
 
 def compute_ci_check(
@@ -949,23 +1001,18 @@ def compute_ci_check(
 ) -> dict:
     """面向 PR / CI 的零 LLM 门禁检查。"""
     root = root.resolve()
-    check_res = run_check(root, structure=True, config_path=config_path)
-    stale_paths = [s for s in check_res['structure'] if s['kind'] == 'stale_path']
-
     chosen_base = base_ref or _detect_default_base(root)
-    # 优先取 merge-base，避免 PR 期间主干其他人的提交混入当前 PR diff
-    diff_base = chosen_base
-    mb_res = _run_git(root, ['merge-base', chosen_base, head_ref])
-    if mb_res and mb_res.returncode == 0 and mb_res.stdout.strip():
-        diff_base = mb_res.stdout.strip()
-
-    cfg = load_config(root, config_path)
-    repo_filter = RepoFilter(root, cfg)
-    all_docs, _, doc_dirs = _collect_doc_index(root, repo_filter)
-    mapping_rules = parse_mapping_tables(root, all_docs)
-
-    diff_res = _run_git(root, ['diff', '--raw', '-z', '--find-renames=40%', f'{diff_base}..{head_ref}'], binary=True)
-    changed_entries = parse_git_diff_raw(diff_res.stdout) if (diff_res and diff_res.returncode == 0) else []
+    diff_base, changed_entries, git_error = _collect_ci_diff(root, chosen_base, head_ref)
+    git_errors = [{'kind': 'git_diff', 'message': git_error}] if git_error else []
+    check_res = {'errors': [], 'warnings': [], 'structure': []}
+    if not git_error:
+        check_res = run_check(root, structure=True, config_path=config_path)
+        if changed_entries:
+            cfg = load_config(root, config_path)
+            repo_filter = RepoFilter(root, cfg)
+            all_docs, _, doc_dirs = _collect_doc_index(root, repo_filter)
+            mapping_rules = parse_mapping_tables(root, all_docs)
+    stale_paths = [s for s in check_res['structure'] if s['kind'] == 'stale_path']
 
     touched_docs = {
         e['new_path'] for e in changed_entries
@@ -988,7 +1035,7 @@ def compute_ci_check(
         if doc not in touched_docs
     ]
 
-    exit_errors = list(check_res['errors'])
+    exit_errors = [*git_errors, *check_res['errors']]
     if strict_stale:
         exit_errors.extend({'doc': s['path'], 'kind': 'stale_path', 'message': s['message']} for s in stale_paths)
     if strict_mapping:
@@ -1006,6 +1053,7 @@ def compute_ci_check(
         'strict_mapping': strict_mapping,
         'strict_stale': strict_stale,
         'doc_errors': check_res['errors'],
+        'git_errors': git_errors,
         'warnings': check_res['warnings'],
         'stale_paths': stale_paths,
         'unsynced_docs': unsynced_docs,
@@ -1034,7 +1082,8 @@ def _print_sync_plan_text(plan: dict) -> None:
         anchor = (t['baseline'] or 'NO_BASELINE')[:10]
         pub = ' | 涉及公开入口' if t['public_surface_touched'] else ''
         exist_tag = '' if t['exists'] else ' [目标文档不存在]'
-        print(f'  * {t["doc"]}{exist_tag} (anchor={anchor}{pub})')
+        scope_tag = ' [作用域外，仅报告]' if t['outside_scope'] else ''
+        print(f'  * {t["doc"]}{exist_tag}{scope_tag} (anchor={anchor}{pub})')
         print(f'    信号: {", ".join(t["reasons"])}')
         if t['matched_changes']:
             sample = ', '.join(t['matched_changes'][:6])
@@ -1056,7 +1105,8 @@ def _print_audit_metrics_text(metrics: dict) -> None:
     print('|---|---|---|---|---|')
     for row in metrics['freshness_matrix']:
         lag = f'{row["lag_days"]}d' if row['lag_days'] is not None else '-'
-        print(f'| {row["doc"]} | {row["commits_in_window"]} | {row["commits_after_doc"]} | {lag} | {row["unique_files_touched"]} |')
+        doc_label = row['doc'] + ('（作用域外）' if row['outside_scope'] else '')
+        print(f'| {doc_label} | {row["commits_in_window"]} | {row["commits_after_doc"]} | {lag} | {row["unique_files_touched"]} |')
     print('\n[子树加权代码量 Top]')
     print('| 目录 | 加权代码量 | 直接源文件 | 直接子目录 | 有篇 | 信号 |')
     print('|---|---|---|---|---|---|')
@@ -1068,6 +1118,8 @@ def _print_audit_metrics_text(metrics: dict) -> None:
 
 def _print_ci_check_text(res: dict, fmt: str) -> None:
     if fmt == 'github':
+        for err in res['git_errors']:
+            print(f'::error title=AGENTS Map Git Error::{err["message"]}')
         for err in res['doc_errors']:
             file_arg = err.get('doc', 'AGENTS.md')
             print(f'::error file={file_arg},title=AGENTS Map Error::{err["message"]}')
@@ -1083,7 +1135,7 @@ def _print_ci_check_text(res: dict, fmt: str) -> None:
         return
 
     print(f'=== ci-check ({res["root"]} | {res["base"]}..{res["head"]}) ===')
-    for err in res['doc_errors']:
+    for err in [*res['git_errors'], *res['doc_errors']]:
         print(f'  [ERROR] {err["message"]}')
     for w in res['warnings']:
         print(f'  [warn] {w["message"]}')
@@ -1120,7 +1172,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ci = sub.add_parser('ci-check', help='面向 PR / CI 的零 LLM 门禁检查')
     p_ci.add_argument('repo_root', nargs='?', default='.', help='目标仓库根目录')
     p_ci.add_argument('--base', default=None, help='PR 基准 ref（如 origin/main）')
-    p_ci.add_argument('--head', default='HEAD', help='PR 目标 ref（默认 HEAD）')
+    p_ci.add_argument('--head', default='HEAD', help='PR 目标 ref（必须与干净工作树的 HEAD 一致）')
     p_ci.add_argument('--strict-mapping', action='store_true', help='命中映射表但未同步文档时返回非 0')
     p_ci.add_argument('--strict-stale', action='store_true', help='存在失效路径断言时返回非 0')
     p_ci.add_argument('--format', choices=('text', 'json', 'github'), default='text', help='输出格式')
