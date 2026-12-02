@@ -358,6 +358,36 @@ class CheckerTests(unittest.TestCase):
             self.assertIn('[struct] features/over: 22', scoped.stdout)
             self.assertNotIn('legacy', scoped.stdout)
 
+    def test_paths_scope_filters_document_findings_and_keeps_cross_scope_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'AGENTS.md').write_text('[Routing](routing/AGENTS.md)\n')
+            for folder in ('routing', 'legacy', 'features', 'features/current'):
+                (root / folder).mkdir()
+            (root / 'routing/AGENTS.md').write_text(
+                '[Current](../features/current/AGENTS.md)\n[Missing](old.py)\n'
+            )
+            (root / 'legacy/AGENTS.md').write_text('# Legacy\n' * 150)
+            (root / 'legacy/CLAUDE.md').write_text('# Separate instructions\n')
+            (root / 'features/current/AGENTS.md').write_text('# Current\n')
+            (root / 'features/current/entry.py').touch()
+
+            scoped = self.run_check(root, '--paths', 'features/current/entry.py')
+            self.assertEqual(scoped.returncode, 0, scoped.stdout)
+            for unrelated in ('old.py', 'legacy/', 'routing/AGENTS.md'):
+                self.assertNotIn(unrelated, scoped.stdout)
+
+            full = self.run_check(root)
+            self.assertEqual(full.returncode, 1, full.stdout)
+            for finding in ('old.py', '无法从根篇访问: legacy/AGENTS.md', '150 行', 'legacy/CLAUDE.md'):
+                self.assertIn(finding, full.stdout)
+
+            (root / 'features/AGENTS.md').write_text('[Missing](parent.py)\n')
+            scoped = self.run_check(root, '--paths', 'features/current/entry.py')
+            self.assertEqual(scoped.returncode, 1, scoped.stdout)
+            self.assertIn('parent.py', scoped.stdout)
+            self.assertNotIn('old.py', scoped.stdout)
+
     def test_structure_works_without_agents_docs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -438,6 +468,24 @@ class CheckerTests(unittest.TestCase):
             result = self.run_check(root)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertNotIn('无法从根篇访问', result.stdout)
+
+    def test_shortcut_reference_and_balanced_inline_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'by-reference').mkdir()
+            (root / 'by-reference/AGENTS.md').write_text('# Reference\n')
+            (root / 'pkg(v2(beta))').mkdir()
+            (root / 'pkg(v2(beta))/AGENTS.md').write_text('# Parentheses\n')
+            (root / 'AGENTS.md').write_text(
+                '[sub   guide]\n'
+                '[Inline](pkg(v2(beta))/AGENTS.md "Title")\n'
+                '![assets]\n\n'
+                '[Sub Guide]: by-reference/AGENTS.md\n'
+                '[assets]: missing-image.png\n'
+                '[unused]: missing-doc.md\n'
+            )
+            result = self.run_check(root)
+            self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_multi_repo_workspace_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:

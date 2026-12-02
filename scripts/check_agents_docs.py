@@ -30,9 +30,18 @@ from agents_map_common import (  # noqa: E402
 FENCE_RE = re.compile(r'(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$')
 INLINE_CODE_RE = re.compile(r'`[^`\n]*`')
 BACKTICK_RE = re.compile(r'`([^`\n]+)`')
-INLINE_LINK_RE = re.compile(r'(?<!!)\[[^\]]*\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+[^)]*)?\)')
+UNWRAPPED_LINK_ATOM = r'(?:\\[()]|\\(?![()])|[^\\()\s])'
+BALANCED_LINK_PART = UNWRAPPED_LINK_ATOM
+# 常见实现允许目标内括号嵌套至少三层。
+for _ in range(3):
+    BALANCED_LINK_PART = rf'(?:{UNWRAPPED_LINK_ATOM}|\({BALANCED_LINK_PART}*\))'
+LINK_USE_RE = re.compile(
+    rf'(?P<image>!)?\[(?P<label>[^\]\n]*)\]'
+    rf'(?:\(\s*(?P<inline><[^>\n]*>|{BALANCED_LINK_PART}*)'
+    r'''(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\s*\)'''
+    r'|\[(?P<reference>[^\]\n]*)\])?'
+)
 REF_DEF_RE = re.compile(r'(?m)^[ \t]*\[([^\]]+)\]:[ \t]*(<[^>]+>|[^\s]+)')
-REF_USE_RE = re.compile(r'(?<!!)\[([^\]]+)\]\[([^\]]*)\]')
 LINE_REF_RE = re.compile(r'(?:#L\d+(?:-L?\d+)?|:\d+(?:-\d+|:\d+)?)$')
 PATHISH_RE = re.compile(r'\.[A-Za-z0-9]{1,8}$')
 DIR_ASCII_RE = re.compile(r'^[A-Za-z0-9_.\-/]+$')
@@ -46,15 +55,21 @@ def strip_fences(content: str) -> str:
 def extract_link_targets(content: str) -> list[str]:
     """剥除代码块与行内代码后，提取行内链接与引用式链接目标。"""
     text = INLINE_CODE_RE.sub('', strip_fences(content))
-    targets = [m.group(1).strip('<>') for m in INLINE_LINK_RE.finditer(text)]
     ref_defs = {}
     for m in REF_DEF_RE.finditer(text):
-        key = m.group(1).strip().lower()
-        ref_defs[key] = m.group(2).strip('<>')
-    for m in REF_USE_RE.finditer(text):
-        ref_key = (m.group(2) or m.group(1)).strip().lower()
-        if ref_key in ref_defs:
-            targets.append(ref_defs[ref_key])
+        key = ' '.join(m.group(1).split()).casefold()
+        ref_defs.setdefault(key, m.group(2).strip('<>'))
+    targets = []
+    for m in LINK_USE_RE.finditer(REF_DEF_RE.sub('', text)):
+        if m.group('image'):
+            continue
+        inline = m.group('inline')
+        if inline is not None:
+            targets.append(re.sub(r'\\([()])', r'\1', inline.strip('<>')))
+        else:
+            key = ' '.join((m.group('reference') or m.group('label')).split()).casefold()
+            if key in ref_defs:
+                targets.append(ref_defs[key])
     return targets
 
 
@@ -103,8 +118,6 @@ def resolve_scope_paths(root: Path, raw_paths: list[str]) -> tuple[set[Path], se
                 if cur == root:
                     break
                 cur = cur.parent
-    if not direct_dirs and not exact_dirs:
-        return None
     return direct_dirs, exact_dirs, ancestor_targets
 
 
@@ -202,6 +215,9 @@ def run_check(
     cfg = load_config(root, config_path)
     repo_filter = RepoFilter(root, cfg)
     thresholds = cfg['thresholds']
+    scope = resolve_scope_paths(root, raw_paths or [])
+    direct_dirs, exact_dirs, ancestor_targets = scope if scope else (set(), set(), set())
+    has_scope = scope is not None
 
     result = {
         'root': str(root),
@@ -223,6 +239,10 @@ def run_check(
 
     docs = discover_agents_docs(root, repo_filter)
     result['doc_count'] = len(docs)
+    checked_docs = {
+        doc for doc in docs
+        if not has_scope or doc.parent in ancestor_targets or is_in_scope(doc.parent, direct_dirs, exact_dirs)
+    }
 
     if not docs and not structure:
         result['errors'].append({
@@ -237,26 +257,28 @@ def run_check(
         for doc in docs:
             rel = doc.relative_to(root).as_posix()
             content = doc.read_text(encoding='utf-8')
-            lines = content.splitlines()
-            limit = thresholds['root_max_lines'] if doc == root / 'AGENTS.md' else thresholds['doc_max_lines']
-            if len(lines) > limit:
-                result['warnings'].append({
-                    'doc': rel,
-                    'kind': 'line_budget',
-                    'lines': len(lines),
-                    'limit': limit,
-                    'message': f'{rel}: {len(lines)} 行 > {limit}，考虑精简或拆分',
-                })
+            should_report = doc in checked_docs
+            if should_report:
+                lines = content.splitlines()
+                limit = thresholds['root_max_lines'] if doc == root / 'AGENTS.md' else thresholds['doc_max_lines']
+                if len(lines) > limit:
+                    result['warnings'].append({
+                        'doc': rel,
+                        'kind': 'line_budget',
+                        'lines': len(lines),
+                        'limit': limit,
+                        'message': f'{rel}: {len(lines)} 行 > {limit}，考虑精简或拆分',
+                    })
 
-            claude_file = doc.parent / 'CLAUDE.md'
-            if claude_file.is_file() and not is_claude_pointer(claude_file):
-                claude_rel = claude_file.relative_to(root).as_posix()
-                result['claude_conflicts'].append(claude_rel)
-                result['warnings'].append({
-                    'doc': claude_rel,
-                    'kind': 'claude_conflict',
-                    'message': f'{claude_rel}: 与 {rel} 并存且非精简指针（建议退化为指向 AGENTS.md 的指针，不自动修改）',
-                })
+                claude_file = doc.parent / 'CLAUDE.md'
+                if claude_file.is_file() and not is_claude_pointer(claude_file):
+                    claude_rel = claude_file.relative_to(root).as_posix()
+                    result['claude_conflicts'].append(claude_rel)
+                    result['warnings'].append({
+                        'doc': claude_rel,
+                        'kind': 'claude_conflict',
+                        'message': f'{claude_rel}: 与 {rel} 并存且非精简指针（建议退化为指向 AGENTS.md 的指针，不自动修改）',
+                    })
 
             for target in extract_link_targets(content):
                 url = urlsplit(target)
@@ -266,7 +288,13 @@ def run_check(
                 if not path:
                     continue
                 dest = (root / path.lstrip('/') if path.startswith('/') else doc.parent / path).resolve()
-                if not dest.exists():
+                if dest in edges:
+                    edges[doc].add(dest)
+                elif dest / 'AGENTS.md' in edges:
+                    edges[doc].add(dest / 'AGENTS.md')
+                elif not should_report:
+                    continue
+                elif not dest.exists():
                     result['errors'].append({
                         'doc': rel,
                         'kind': 'broken_link',
@@ -280,12 +308,6 @@ def run_check(
                         'target': target,
                         'message': f'{rel}: 链接指向仓库根目录之外 -> {target}',
                     })
-                elif dest.is_dir():
-                    candidate = dest / 'AGENTS.md'
-                    if candidate in edges:
-                        edges[doc].add(candidate)
-                elif dest in edges:
-                    edges[doc].add(dest)
 
         start = root / 'AGENTS.md'
         if start in edges:
@@ -296,7 +318,7 @@ def run_check(
                     seen.add(cur)
                     pending.extend(edges[cur] - seen)
             for doc in docs:
-                if doc not in seen:
+                if doc in checked_docs and doc not in seen:
                     rel = doc.relative_to(root).as_posix()
                     result['errors'].append({
                         'doc': rel,
@@ -317,10 +339,6 @@ def run_check(
         })
 
     if structure:
-        scope = resolve_scope_paths(root, raw_paths or [])
-        direct_dirs, exact_dirs, ancestor_targets = scope if scope else (set(), set(), set())
-        has_scope = scope is not None
-
         source_dirs: set[Path] = set()
         nodes: list[tuple[Path, list[str], list[str]]] = []
         child_names: dict[Path, list[str]] = {}
@@ -392,9 +410,16 @@ def run_check(
                     'message': f'{rel}: {count} 个直接子目录(>{thresholds["max_child_dirs"]})，评估插入分组层(见 references/restructure.md)',
                 })
 
-        by_parent: dict[Path, list[tuple[Path, int]]] = {}
+        single_sources_by_parent: dict[Path, int] = {}
+        multi_sources_by_parent: dict[Path, int] = {}
         for base, sources, _ in nodes:
-            by_parent.setdefault(base.parent, []).append((base, len(sources)))
+            if len(sources) == 1:
+                counts = single_sources_by_parent
+            elif len(sources) > 1:
+                counts = multi_sources_by_parent
+            else:
+                continue
+            counts[base.parent] = counts.get(base.parent, 0) + 1
 
         for base, sources, non_hidden_files in nodes:
             if base == root:
@@ -428,10 +453,9 @@ def run_check(
                 continue
             if has_sub_sources:
                 continue
-            siblings = [(d, n) for d, n in by_parent.get(base.parent, []) if d != base and n > 0]
-            singles = sum(1 for _, n in siblings if n == 1)
-            multis = len(siblings) - singles
-            if siblings and multis <= singles:
+            singles = single_sources_by_parent[base.parent] - 1
+            multis = multi_sources_by_parent.get(base.parent, 0)
+            if singles and multis <= singles:
                 continue
             result['structure'].append({
                 'path': rel,
@@ -440,9 +464,8 @@ def run_check(
             })
 
         for doc in docs:
-            if has_scope and doc.parent not in ancestor_targets and not is_in_scope(doc.parent, direct_dirs, exact_dirs):
-                continue
-            result['structure'].extend(check_stale_backtick_paths(doc, root, repo_filter))
+            if doc in checked_docs:
+                result['structure'].extend(check_stale_backtick_paths(doc, root, repo_filter))
 
     return result
 
@@ -464,7 +487,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument('repo_root', nargs='?', default='.', help='目标仓库根目录（默认当前目录）')
     parser.add_argument('--structure', action='store_true', help='输出代码位置与失效路径断言初筛信号')
-    parser.add_argument('--paths', action='append', default=[], help='仅扫描指定路径关联的目录与祖先（可重复或逗号分隔）')
+    parser.add_argument('--paths', action='append', default=[], help='仅报告指定路径关联的目录与祖先（可重复或逗号分隔）')
     parser.add_argument('--config', type=Path, default=None, help='显式指定 .agents-map.json 路径')
     parser.add_argument('--json', action='store_true', help='输出 JSON 格式结果')
     return parser
