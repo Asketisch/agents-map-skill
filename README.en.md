@@ -30,7 +30,7 @@ Then run it inside the target project:
 /agents-map
 ```
 
-The mode argument can be omitted and is inferred from the project's state: no AGENTS.md anywhere → init; an existing system → sync. All stages also accept an optional `scope_dir` (`/agents-map sync packages/core`) to limit work to a subsystem in large repositories. Sync first prints a drift report and only applies precise edits after you confirm — no full rewrites; audit is read-only and outputs reports and proposals; code moves happen only in an explicitly approved gated phase (restructure). Apart from an explicit `/agents-map`, adding at least two source files or a new subdirectory in the same turn first runs `bash <skill-dir>/scripts/check_agents_docs.sh --structure --paths <changed_paths>`; if the output has no `[ERROR]`, `[warn]`, or `[struct]`, the check is skipped and nothing is edited or moved.
+The mode argument can be omitted and is inferred from the project's state: use sync when the selected area or its ancestors have an AGENTS.md, and init when the area has yet to be documented. All stages also accept an optional `scope_dir` (`/agents-map sync packages/core`) to limit work to a subsystem in large repositories. Sync reports drift first, including effects outside a requested scope, and applies authorized edits where evidence shows drift; audit is read-only and outputs reports and proposals; code moves happen only in an explicitly approved gated phase (restructure). Apart from an explicit `/agents-map`, adding at least two source files or a new source directory in the same turn first runs `bash <skill-dir>/scripts/check_agents_docs.sh --structure --paths <changed_paths>`; if the output has no `[ERROR]`, `[warn]`, or `[struct]`, the check is skipped and nothing is edited or moved.
 
 ## Three Modes + One Gated Phase
 
@@ -58,7 +58,7 @@ Three signal layers (structural → hierarchical mapping tables → assertion co
 
 Checks links, line budgets, root reachability, and non-pointer `CLAUDE.md` conflicts, plus `agents_map_tools.sh audit-metrics` for a "high-churn directories × doc freshness" matrix and weighted LOC; `--structure` also runs a **code-location audit**: file fan-out, directory fan-out, root clutter, misplaced files, lonely/shell directories, sibling asymmetry, test-placement drift, stale documented paths. Outputs split-down / merge-up / relocation suggestions. Suggestions are never executed automatically; after confirmation, init or sync applies them — anything touching code location becomes a move proposal handed to restructure.
 
-**restructure — relocate and regroup code (approval-gated)** — when a directory holds too many flattened source files (~>20), or too many direct subdirectories (~>15), a long enumeration doc would betray progressive disclosure; the same applies when files live in the wrong layer/domain or the repo root collects stray sources — what should change is the location itself:
+**restructure — relocate and regroup code (approval-gated)** — check the project boundaries and navigation when a directory contains around 20 flat source files, around 15 direct subdirectories, or files placed inconsistently with project conventions. Propose moves when project evidence supports them.
 
 ```
 /agents-map restructure
@@ -68,12 +68,12 @@ Audit or this command emits a **move proposal** (file or subdirectory → target
 
 ## Why touch structure
 
-Infinite subdivision must stay drillable: each file is 40–130 lines with one nav-table row per child, so **>15 direct children always busts the budget** — "every file stays short" must come from the directory layout, not from compressing prose. Once directories carry the functional partition, an agent locates code by descending layer by layer, like reading a skill, precisely — never forced to swallow a long enumeration.
+Group long navigation lists by task or stable functional area and link to existing directories and documents. Line budgets and fan-out help identify navigation problems. Base code moves on project boundaries, references, or actual workflows.
 
 ## Core Features
 
 - **Progressive disclosure** — the root file is resident, layer/member files are read on demand; every file has a line budget (root: 120–180, hard cap 200), so context is never drowned.
-- **Dynamic splitting** — no fixed tree depth; weighted code volume, public-contract count, direct flat source-file count and direct subdirectory count are signals to review for a split; file fan-out and directory fan-out are not cancelled by a low line count; subdivision is carried by the directory layout, not by long enumeration docs. Line budgets were checked on one Rust workspace; other languages use the same heuristics.
+- **Dynamic splitting** — no fixed tree depth; weighted code volume, public-contract count, direct flat source-file count and direct subdirectory count are signals to review for a split; file and directory fan-out help assess navigation independently of line count. Line budgets were checked on one Rust workspace; other languages use the same heuristics.
 - **Controlled structural evolution** — when a directory should split but has nothing to split into, when it already has too many subdirectories for a routing doc, or when files live in the wrong place, restructure proposes with evidence, executes only after per-directory approval, one commit per batch with build + tests, reverting on failure; the skill never touches code without that approval.
 - **Location governance** — audit first builds a location inventory, then checks whether code lives in the right place, signal by signal (file fan-out / directory fan-out / root clutter / misplacement / lonely dirs / sibling asymmetry / test placement / stale documented paths); the project's own placement conventions are the only authority, and every signal is advisory.
 - **Drift routing** — diffs route precisely to the target section through three signal layers; only the drifted part changes, each file's structure and voice stay intact.
@@ -101,7 +101,7 @@ In large polyglot repositories, place an optional `.agents-map.json` at the repo
 }
 ```
 
-You can also run a zero-LLM static gate in PR / CI pipelines to catch broken links and unsynced mapping rules early:
+PR and CI can run a static check. Check out the commit under review, ensure the working tree is clean, and fetch the base ref and enough history to find the merge base. An explicit `--head` must resolve to the currently checked-out commit. Mapping matches are advisory by default. Add `--strict-mapping` where project policy requires changes to matched documents in the PR. A mapping match identifies a document to review. Check for an actual contract or navigation change before editing.
 
 ```yaml
 - name: Check AGENTS.md map & PR drift
