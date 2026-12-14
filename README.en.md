@@ -2,88 +2,66 @@
   <a href="README.md">中文</a> · <b>English</b>
 </p>
 
-# AGENTS Map
+# AGENTS Map — Autonomous Constraints & Self-Evolving Agent Environment Skill
 
-AGENTS Map is an agent skill, triggered with `/agents-map`, that maintains an "AGENTS.md system" for any project: the root file stays resident in context, while layer files, directory files and member files are read on demand as tasks drill down; system-level notes live in docs/. The goal is for the agent to read **accurate contracts** per task, instead of grepping the whole repo and stitching together information that may be wrong. Beyond the doc system it also governs **code directories and locations**: audit checks whether code lives in the right place against a location inventory, and approved placement or regrouping proposals are executed by restructure — the directory layout carries the subdivision, docs only route.
+AGENTS Map is a **skill-injected autonomous governance and context-mapping protocol** for coding agent harnesses (Claude Code, Codex, Antigravity, Cursor, OpenCode, etc.).
 
-It is not a doc generator — a one-time scaffold whose output starts drifting the moment it is produced. AGENTS Map is a living map that maintains itself: when code changes, it converges along the diff (sync); periodically it runs a health check and proposes structural evolution (audit).
+Beyond maintaining a hierarchical, progressive-disclosure `AGENTS.md` + `docs/subsystems/` map, it operationalizes **Agent Environment Engineering (the 4-Layer Constraint Inverted Pyramid + Dual-Timescale Self-Referential Feedback Loop)** directly inside everyday coding workflows. **Users do not need to remember or manually invoke `init` / `audit` / `sync` / `retro`** — during real tasks, the agent harness runs a fast deterministic probe (`pulse`) to stay silent when nothing drifted, auto-sync drifted contracts, capture verified rework/corrections into `LESSONS.md`, auto-promote lessons seen on ≥3 separate days into `docs/code-standards.md`, push mechanically checkable rules down into L2 guard tests, and compact bloated prose via constraint GC.
+
+## Why Autonomous Skill Injection
+
+- **Zero-command-first**: Manual `/init` or `/audit` workflows decay whenever humans forget to run them. AGENTS Map injects lifecycle behavior via `SKILL.md` and embeds a compact self-sustaining protocol inside the target repo's root `AGENTS.md`, so constraints evolve in-band during real work.
+- **Silent by default**: On pure Q&A or trivial edits without contract/structure/rework signals, `pulse` returns `SILENT` immediately — loading zero reference docs, editing nothing, and emitting zero chatter.
+- **Event-driven organic progression (`Lite → Standard → Full`)**: Never dumps heavyweight governance files onto a small repo upfront. Artifacts grow only when real work warrants them: a lean root `AGENTS.md` on the first substantive task, `LESSONS.md` on the first real rework/correction, `docs/code-standards.md` on the first 3-strike promotion, `docs/subsystems/` when cross-module flows span multiple directories, and optional `docs/contributors.md` + `.agents/setup` for open-source or high-autonomy repos.
+
+## 4-Layer Constraint Pyramid × Dual-Loop Evolution
+
+1. **L1 Architecture & directory boundaries (eliminate error space)**: single wrapper entrypoints, closed types, and directory-carried subdivision ([references/layout.md](references/layout.md), [references/restructure.md](references/restructure.md)).
+2. **L2 Static & architectural guards (block before runtime)**: AST/source-scan guards, reflection/parity coverage guards, size/alloc budgets (met, not silently raised), UI geometric & browserless checks, plus **Twin Guards** placed inside the test package/harness changers actually run and **Sanity Floors** preventing silent 0-match drift ([references/constraints.md](references/constraints.md)).
+3. **L3 Runtime verification & gates (expose & stop escapes)**: **anti-fake-green verification** (revert/break the fix to observe a real `FAIL` before restoring to green), banning escape excuses ("fails the same on main", `-run`-only skipping guards, "still running"), sandboxed tests with cleanup & full logs (`set -o pipefail`), real verification records in commit bodies, and optional zero-trust harm checks for external PRs.
+4. **L4 Progressive context routing (soft constraints)**: directory-tree `AGENTS.md` (+ `CLAUDE.md` dual-pointer support for `@AGENTS.md` / `@LESSONS.md`), horizontal cross-package `docs/subsystems/`, permanent `docs/code-standards.md`, and living `LESSONS.md`.
+
+**Dual-loop operation**:
+- **Fast Delivery Loop**: `pulse --stage start` routes straight to task-relevant docs → coding embeds anti-fake-green & guard discipline → `pulse --stage post_edit` silently passes or auto-syncs drifted `AGENTS.md` / `docs/subsystems/*.md` and adds in-scope regression/guard tests.
+- **Slow Evolution Loop**: triggered in-band by rework/revert/user correction or automatically by `pulse` on watermark lag, `Seen ≥ 3×` promotion candidates, or `LESSONS.md` bloat — following [references/evolution-loop.md](references/evolution-loop.md) to record evidence-backed lessons, auto-promote to `docs/code-standards.md`, evaluate L4 → L2/L1 escalation, compact via GC, and pair rules with failure/eval cases.
 
 ## Quick Start
 
-Loading and invocation differ between agent tools; cross-tool compatibility has not yet been tested. The check script requires Bash and Python 3.
+The deterministic checker and toolchain require only Bash and Python 3 standard library (zero external dependencies).
 
-This skill is listed on [skills.sh](https://www.skills.sh/asketisch/agents-map-skill/agents-map). The recommended way to install it is the [skills CLI](https://skills.sh), which drops the skill into the right directory for your agent tool automatically:
+Install via [skills CLI](https://skills.sh):
 
 ```bash
 npx skills add https://github.com/asketisch/agents-map-skill --skill agents-map
 ```
 
-Re-run the same command to update. Alternatively, install manually — with Claude Code as an example, put this repo into your skills directory:
+Or clone manually into your agent tool's skills directory (Claude Code example):
 
 ```bash
 git clone https://github.com/Asketisch/agents-map-skill ~/.claude/skills/agents-map
 ```
 
-Then run it inside the target project:
+**Start working normally right away** — no mandatory `/agents-map init` step. Explicit invocation remains available whenever you want an on-demand full-repo sweep, retro, or scoped sync:
 
-```
-/agents-map
-```
-
-The mode argument can be omitted and is inferred from the project's state: use sync when the selected area or its ancestors have an AGENTS.md, and init when the area has yet to be documented. All stages also accept an optional `scope_dir` (`/agents-map sync packages/core`) to limit work to a subsystem in large repositories. Sync reports drift first, including effects outside a requested scope, and applies authorized edits where evidence shows drift; audit is read-only and outputs reports and proposals; code moves happen only in an explicitly approved gated phase (restructure). Apart from an explicit `/agents-map`, adding at least two source files or a new source directory in the same turn first runs `bash <skill-dir>/scripts/check_agents_docs.sh --structure --paths <changed_paths>`; if the output has no `[ERROR]`, `[warn]`, or `[struct]`, the check is skipped and nothing is edited or moved.
-
-## Three Modes + One Gated Phase
-
-**init — first-time build / fill in missing layers** — scans the project's shape and scale, evaluates each directory node's capacity to derive a target tree, then generates bottom-up:
-
-```
-/agents-map init [scope_dir]
+```text
+/agents-map [scope_dir]
 ```
 
-Member/directory files are the real content sources; layer files distill overviews; the root file keeps only a navigation table and a "code change → files to update" mapping table (or delegates fine-grained rows to group files when modules >15). Large repos (>20 candidate docs or >100k weighted LOC) build in phases: root and top-level routing skeleton first, then leaf docs per domain. After generation it runs the check script and spot-reverifies assertions against code (anti-guessing).
+(Legacy explicit hints `init` / `sync` / `audit` / `retro` / `restructure` remain 100% backwards-compatible.)
 
-**sync — converge drift along the diff** — runs `agents_map_tools.sh sync-plan` to collect each document's independent baseline and diff in batch, routing changes to the `{file, section}` that needs updating:
+## Autonomy Boundaries (Safe Defaults)
 
-```
-/agents-map sync [scope_dir]
-```
+| Tier | Behavior | Covered Actions |
+|---|---|---|
+| **Silent (`silent`)** | Load no references, edit nothing, report nothing | Pure Q&A or minor edits with no contract/structure/slow-loop signals |
+| **Auto-Apply (`auto_apply`)** | Applied automatically, verified, summarized in 1–2 lines at end of reply | Bootstrapping a lean Lite root `AGENTS.md` on first substantive task, syncing drifted `AGENTS.md` / `docs/subsystems/*.md`, recording verified rework into `LESSONS.md`, auto-promoting `Seen ≥ 3×` into `docs/code-standards.md`, GC compaction when bloated, and adding local in-scope L2 regression/guard tests |
+| **Propose-Only (`propose`)** | Emits an evidence-backed proposal and waits for explicit approval | **L1 code moves (`git mv`)**, cross-module global guard refactors or budget tightening, editing `.github/` CI workflows or non-pointer `CLAUDE.md`, and adding community policies (`docs/contributors.md`) |
 
-Three signal layers (structural → hierarchical mapping tables → assertion comparison) locate each change; build artifacts, `.gitignore` directories, and submodule mirrors are excluded and never edited; uncertain findings and stale mapping rows are reported for review.
+Every autonomy policy and threshold can be customized in `.agents-map.json`.
 
-**audit — health report and structural evolution** — a full or scoped (`scope_dir`) check that does not depend on git diff, read-only:
+## Configuration, Harness Hooks & CI Gate
 
-```
-/agents-map audit [scope_dir]
-```
-
-Checks links, line budgets, root reachability, and non-pointer `CLAUDE.md` conflicts, plus `agents_map_tools.sh audit-metrics` for a "high-churn directories × doc freshness" matrix and weighted LOC; `--structure` also runs a **code-location audit**: file fan-out, directory fan-out, root clutter, misplaced files, lonely/shell directories, sibling asymmetry, test-placement drift, stale documented paths. Outputs split-down / merge-up / relocation suggestions. Suggestions are never executed automatically; after confirmation, init or sync applies them — anything touching code location becomes a move proposal handed to restructure.
-
-**restructure — relocate and regroup code (approval-gated)** — check the project boundaries and navigation when a directory contains around 20 flat source files, around 15 direct subdirectories, or files placed inconsistently with project conventions. Propose moves when project evidence supports them.
-
-```
-/agents-map restructure
-```
-
-Audit or this command emits a **move proposal** (file or subdirectory → target location, with per-item evidence and risk notes; file regrouping clusters, directory fan-out groups existing subdirectories, placement proposals cite evidence per file). After per-directory approval it executes: one pure `git mv` commit per cluster, build + tests run with each batch, failure reverts that batch; the AGENTS.md tree grows to mirror the new layout within the same phase. Moves that change a published import path whose consumers live outside the repo (Go is the strictest case) default to proposal-only. Sync never moves code.
-
-## Why touch structure
-
-Group long navigation lists by task or stable functional area and link to existing directories and documents. Line budgets and fan-out help identify navigation problems. Base code moves on project boundaries, references, or actual workflows.
-
-## Core Features
-
-- **Progressive disclosure** — the root file is resident, layer/member files are read on demand; every file has a line budget (root: 120–180, hard cap 200), so context is never drowned.
-- **Dynamic splitting** — no fixed tree depth; weighted code volume, public-contract count, direct flat source-file count and direct subdirectory count are signals to review for a split; file and directory fan-out help assess navigation independently of line count. Line budgets were checked on one Rust workspace; other languages use the same heuristics.
-- **Controlled structural evolution** — when a directory should split but has nothing to split into, when it already has too many subdirectories for a routing doc, or when files live in the wrong place, restructure proposes with evidence, executes only after per-directory approval, one commit per batch with build + tests, reverting on failure; the skill never touches code without that approval.
-- **Location governance** — audit first builds a location inventory, then checks whether code lives in the right place, signal by signal (file fan-out / directory fan-out / root clutter / misplacement / lonely dirs / sibling asymmetry / test placement / stale documented paths); the project's own placement conventions are the only authority, and every signal is advisory.
-- **Drift routing** — diffs route precisely to the target section through three signal layers; only the drifted part changes, each file's structure and voice stay intact.
-- **Feedback** — project-specific exceptions stay in the project; maintainers review general improvements.
-- **Multi-shape fit** — Rust, JS/TS, Python, Go, JVM, .NET, Swift, C/C++, PHP and Ruby are recognized from their manifests and swap in their own vocabulary; polyglot repos are recognized per subtree. Doc language follows the target project rather than defaulting to Chinese. These ecosystems share one set of file skeletons; they do not each have a separately measured line budget.
-- **Hard rules** — only assert what actually exists in the code, no speculative docs; AGENTS.md inside submodule mirrors is never edited.
-
-## Large-Repo Configuration & CI Gate
-
-In large polyglot repositories, place an optional `.agents-map.json` at the repo root to persist project-specific exclusions and threshold overrides:
+Place an optional `.agents-map.json` at the repo root to persist exclusions, thresholds, and autonomy policies:
 
 ```json
 {
@@ -97,38 +75,60 @@ In large polyglot repositories, place an optional `.agents-map.json` at the repo
     "min_sources": 20,
     "root_max_sources": 10,
     "max_child_dirs": 15
+  },
+  "governance": {
+    "lessons_file": "LESSONS.md",
+    "standards_file": "docs/code-standards.md",
+    "subsystems_dir": "docs/subsystems",
+    "contributors_file": "docs/contributors.md",
+    "promotion_threshold": 3,
+    "lessons_max_lines": 400,
+    "rework_window_hours": 48,
+    "large_commit_lines": 300,
+    "retro_commit_interval": 20,
+    "autonomy": {
+      "doc_sync": "auto",
+      "lessons_evolution": "auto",
+      "local_guard": "auto",
+      "global_guard": "propose",
+      "restructure": "propose"
+    }
   }
 }
 ```
 
-PR and CI can run a static check. Check out the commit under review, ensure the working tree is clean, and fetch the base ref and enough history to find the merge base. An explicit `--head` must resolve to the currently checked-out commit. Mapping matches are advisory by default. Add `--strict-mapping` where project policy requires changes to matched documents in the PR. A mapping match identifies a document to review. Check for an actual contract or navigation change before editing.
+Beyond skill injection, the same deterministic CLI can be wired into Harness Hooks, Git `pre-push`, CI, or nightly cron (see [references/constraints.md](references/constraints.md) §5):
 
 ```yaml
-- name: Check AGENTS.md map & PR drift
+# Zero-LLM PR / CI gate (checks both AGENTS.md and docs/subsystems/ source-link drift)
+- name: Check AGENTS map & subsystem drift
   run: |
     bash path/to/agents-map/scripts/agents_map_tools.sh ci-check \
       --base origin/main --format github .
 ```
 
-## Documentation
+## Documentation & Tooling
 
-| Document | Contents |
-|------|------|
-| [SKILL.md](SKILL.md) | Skill definition: Phase 0 inference, the three modes and the restructure phase |
-| [references/templates.md](references/templates.md) | Four AGENTS.md file skeletons (hierarchical mapping & anti-bloat rules) and shape→vocabulary mapping |
-| [references/splitting.md](references/splitting.md) | Shape detection, dynamic splitting rules, phased init, line budgets, threshold calibration |
-| [references/layout.md](references/layout.md) | Code-location audit: location inventory, signal catalog, proposal tiers, judgment discipline |
-| [references/sync-routing.md](references/sync-routing.md) | Sync's three-layer signal routing algorithm, hierarchical mapping, and noise exclusion blacklist |
-| [references/restructure.md](references/restructure.md) | Code-move protocol: evidence clustering, approval gate, execution/rollback, per-language mechanics, large-team guardrails |
-| [scripts/check_agents_docs.sh](scripts/check_agents_docs.sh) | System check script: links / line budgets / index closure / `CLAUDE.md` conflicts + scoped location signals (`--structure --paths --json`) |
-| [scripts/agents_map_tools.sh](scripts/agents_map_tools.sh) | Deterministic engineering CLI: `sync-plan` / `audit-metrics` / `ci-check` |
-| [evals/README.md](evals/README.md) | Benchmark & outcome evaluation protocol |
+| File | Contents |
+|---|---|
+| [SKILL.md](SKILL.md) | Main skill protocol: no-command lifecycle injection, autonomy tiers, progressive loading |
+| [references/constraints.md](references/constraints.md) | 4-layer constraint pyramid, cross-language L2 guard / Twin Guard patterns, organic ladder, Hook/CI wiring |
+| [references/constraint-templates.md](references/constraint-templates.md) | Self-sustaining root snippet + templates for `LESSONS.md`, `docs/code-standards.md`, `docs/subsystems/`, `docs/contributors.md`, `.agents/setup` |
+| [references/evolution-loop.md](references/evolution-loop.md) | Slow evolution loop: in-band & batch retro, 3-strike promotion, L4 → L2/L1 escalation, constraint GC & eval pairing |
+| [references/templates.md](references/templates.md) | Four `AGENTS.md` skeletons (with self-sustaining checklist, hierarchical mapping, anti-bloat rules) & shape vocabulary |
+| [references/splitting.md](references/splitting.md) | Shape detection, dynamic splitting, vertical `AGENTS.md` vs horizontal `docs/subsystems/`, organic growth |
+| [references/sync-routing.md](references/sync-routing.md) | Three-layer drift routing (including `docs/subsystems/` reverse source-link routing & hierarchical mapping) |
+| [references/layout.md](references/layout.md) | L1 code-location audit: location inventory, 8 signals, proposal tiers, judgment discipline |
+| [references/restructure.md](references/restructure.md) | L1 approval-gated code-move protocol: evidence clustering, pure `git mv` batches, verification & rollback |
+| [scripts/check_agents_docs.sh](scripts/check_agents_docs.sh) | Deterministic checker: links, reachability, line budgets, `CLAUDE.md` dual-pointer support, governance & scoped layout signals |
+| [scripts/agents_map_tools.sh](scripts/agents_map_tools.sh) | Deterministic engineering CLI: `pulse` / `retro-scan` / `sync-plan` / `audit-metrics` / `ci-check` |
+| [evals/README.md](evals/README.md) | Benchmarks, zero-noise autonomy metrics, and paired failure-case ablation protocol |
 
 ## Repository
 
 - GitHub: <https://github.com/Asketisch/agents-map-skill>
 - skills.sh: <https://www.skills.sh/asketisch/agents-map-skill/agents-map>
 
-## Verification and limitations
+## Verification and Limitations
 
-Run `python3 -m unittest discover -s tests` for checker and tool suite fixtures. Sync baselines and semantic routing are heuristics, not proof that documentation is current. Shallow or missing history requires a full review. Cross-tool compatibility and empirical task outcomes are tracked in [evals/README.md](evals/README.md).
+Run `python3 -m unittest discover -s tests` to verify all deterministic scripts and edge-case fixtures. Sync baselines, rework clustering, and semantic routing are deterministic heuristics and do not replace unit tests, anti-fake-green verification, or code review; shallow clones or missing git history report coverage limitations explicitly.

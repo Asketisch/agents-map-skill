@@ -2,88 +2,66 @@
   <b>中文</b> · <a href="README.en.md">English</a>
 </p>
 
-# AGENTS Map 文档地图
+# AGENTS Map —— 自主约束与自进化 Agent 环境 Skill
 
-AGENTS Map 是一个 Agent skill,用 `/agents-map` 触发,为任意项目维护「AGENTS.md 体系」:根篇常驻上下文,层篇、目录篇、成员篇按任务下钻,系统级说明放 docs/。目标是让 Agent 按任务读到**准确的契约**,而不是靠 grep 全库拼凑可能错误的信息。文档体系之外,它同时治理**代码目录与位置**:audit 按位置清单核对代码是否住在对的地方,归位与重组提案经批准后由 restructure 落地——目录结构承载细分,文档只做路由。
+AGENTS Map 是一个面向任意 Agent Harness（Claude Code、Codex、Antigravity、Cursor、OpenCode 等）的**注入式约束与自进化 Skill**。
 
-它不是文档生成器那种一次性脚手架——生成完那一刻就开始漂移。AGENTS Map 是一张会自己维护的活地图:代码变了它跟着 diff 收敛(sync),隔段时间它体检并提议结构演进(audit)。
+它不仅为项目维护「分层渐进式上下文地图（`AGENTS.md` + `docs/subsystems/`）」，更将 **Agent Environment Engineering（四层约束倒金字塔 + 双时间尺度自参考反馈闭环）** 落实到日常开发全流程：**安装后无需用户反复手工敲 `init` / `audit` / `sync` / `retro`**——Agent 在真实使用途中通过确定性探针 `pulse` 自动感知项目状态、静默放行无漂移改动、自动同步契约文档、在踩坑与返工时自动沉淀 `LESSONS.md`、满三次不同日期自动晋升 `docs/code-standards.md`、推动可机检规则下沉为 L2 守卫测试，并在超限时自动压实 GC。
+
+## 为什么是“注入式自主演进”
+
+- **不靠人记命令**：传统文档工具或手动 `/audit` 一旦人忘了跑，地图就会腐烂、同样错误反复踩坑。AGENTS Map 通过 `SKILL.md` 生命周期注入 + 目标仓库根 `AGENTS.md` 自维持协议，把约束与迭代直接嵌入真实交付过程。
+- **静默优先、零打扰**：日常单文件微调或纯问答时，`pulse` 毫秒级判定 `SILENT` 直接结束，不读重文档、不改文件、不输出废话。
+- **事件驱动有机进阶（Lite → Standard → Full）**：不为小仓库提前铺满重型文档，而是随真实工作信号自然长出根篇、`LESSONS.md`、`docs/code-standards.md`、`docs/subsystems/`、L2 守卫测试以及面向开源项目的 `docs/contributors.md` 与 `.agents/setup`。
+
+## 四层约束倒金字塔 × 双环自进化
+
+1. **L1 架构与目录边界（消除错误）**：单一入口封装、类型边界与目录承载细分（[references/layout.md](references/layout.md) / [references/restructure.md](references/restructure.md)）。
+2. **L2 静态与架构守卫（错误发生前拦截）**：AST/源码扫描、反射全覆盖、体积/分配预算、UI 几何断言，搭配放进修改者必跑测试包的 **Twin Guard** 与防空匹配 **Sanity Floor**（[references/constraints.md](references/constraints.md)）。
+3. **L3 运行时验收与门禁（错误暴露与拦截）**：**反“假绿”验收**（回退/破坏修复逻辑确认新测试真实 `FAIL` 再恢复变绿）、封死“main 上也挂 / 只跑单个 `-run` / 测试还在跑回头补”等逃避借口、沙箱隔离与完整日志留档、提交体验证记录，以及开源项目按需启用的零信任外部 PR 防危害检查。
+4. **L4 渐进式上下文路由（按需披露）**：纵向目录树 `AGENTS.md`（+ `CLAUDE.md` 双指针兼容 `@AGENTS.md` / `@LESSONS.md`）、横向跨包子系统契约 `docs/subsystems/`、永久规范 `docs/code-standards.md` 与活体错题本 `LESSONS.md`。
+
+**双环运转**：
+- **交付快环**：任务开始按 `pulse --stage start` 精准读图 → 编码中遵守反假绿与守卫纪律 → 收尾跑 `pulse --stage post_edit` 自动同步漂移文档或顺手补齐局部守卫测试。
+- **进化慢环**：发生返工/revert/用户纠错，或 `pulse` 检出水位线滞后、待晋升 `Seen ≥ 3×`、`LESSONS.md` 膨胀时，自动按 [references/evolution-loop.md](references/evolution-loop.md) 沉淀证据、三振晋升永久规范、评估软转硬下沉、执行约束 GC 压实并成对保留失败样本（Eval）。
 
 ## 快速开始
 
-它不绑定某个特定 harness——产出物 AGENTS.md 是各家 Agent 运行环境(Claude Code、Codex、Cursor 等)都会读的标准;不同工具的加载和触发方式可能不同，尚未进行跨工具兼容性实测。自检脚本需要 bash 和 Python 3。
+自检与确定性工具链仅依赖 Bash 和 Python 3 标准库（零第三方依赖）。
 
-本 skill 已上架 [skills.sh](https://www.skills.sh/asketisch/agents-map-skill/agents-map),推荐用 [skills CLI](https://skills.sh) 安装,它会按你的 agent 工具自动落到正确的 skills 目录:
+推荐通过 [skills CLI](https://skills.sh) 安装：
 
 ```bash
 npx skills add https://github.com/asketisch/agents-map-skill --skill agents-map
 ```
 
-需要更新时重跑这条命令即可。也可以手动安装,以 Claude Code 为例,把本仓库放进 skills 目录:
+或手动克隆到对应 Agent 工具的 skills 目录（以 Claude Code 为例）：
 
 ```bash
 git clone https://github.com/Asketisch/agents-map-skill ~/.claude/skills/agents-map
 ```
 
-再到目标项目里运行:
+**安装后即可直接正常开发**，无需先跑初始化命令——Agent 在任务启动、实质变更收尾与踩坑返工时会自动通过 `pulse` 介入。若需要手动触发一次全仓体检、复盘或指定子目录同步，仍完全兼容显式调用：
 
-```
-/agents-map
-```
-
-模式参数可省略,由项目现状自动推断:所选范围及其祖先没有相关 AGENTS.md 时走 init，已有篇目时走 sync。四个阶段均支持传入可选 `scope_dir`(`/agents-map sync packages/core`)将工作限定在大型仓库的特定子域。sync 会先输出漂移报告，再按用户授权更新实际漂移。局部同步会报告作用域外影响;audit 只读,输出报告与提案;代码搬移只发生在显式批准的门禁阶段(restructure)。主动 `/agents-map` 之外,同一轮新增至少 2 个源文件或包含源码的新目录时,先跑 `bash <skill-dir>/scripts/check_agents_docs.sh --structure --paths <变动路径>`;输出里没有 `[ERROR]`、`[warn]`、`[struct]` 则跳过,不改文档、不搬代码。
-
-## 三种模式 + 一个门禁阶段
-
-**init —— 首次建档 / 补齐缺失层** —— 扫描项目形态与量级,逐节点评估容量得出目标树形,再自底向上生成:
-
-```
-/agents-map init [scope_dir]
+```text
+/agents-map [scope_dir]
 ```
 
-成员篇/目录篇是真正的内容源,层篇提炼速览,根篇只留导航表和「代码改动 → 同步更新」映射表(模块 >15 时可将细粒度映射下沉至组篇)。大型项目(>20 候选篇或 >100k 加权代码量)采用分阶段建档:先落根与一级路由骨架,再按子域分批下钻。生成后跑自检脚本,再随机抽篇逐断言回查代码(反猜测)。
+（传统子意图 `init` / `sync` / `audit` / `retro` / `restructure` 亦全部向后兼容。）
 
-**sync —— 按 diff 同步漂移** —— 优先通过 `agents_map_tools.sh sync-plan` 以各篇最近一次提交为独立基线批量收集 diff,将变更路由到该更新的篇与节:
+## 自主权限边界（默认安全策略）
 
-```
-/agents-map sync [scope_dir]
-```
+| 级别 | 默认行为 | 覆盖动作 |
+|---|---|---|
+| **静默（`silent`）** | 不读参考文档、不改文件、不汇报 | 纯问答、无契约/结构/慢环信号的微调 |
+| **自动执行（`auto_apply`）** | 随任务自动落地，验绿后在回复末尾 1–2 行极简附报 | 首次实质任务落精简 Lite 根篇、同步漂移的 `AGENTS.md` / `docs/subsystems/*.md`、基于真实证据沉淀 `LESSONS.md`、`Seen ≥ 3×` 自动晋升 `docs/code-standards.md`、超限 GC 压实、本轮任务域内的局部 L2 回归/守卫测试 |
+| **门禁提案（`propose`）** | 仅产出带证据的提案，经用户批准后才执行 | **L1 代码目录搬移（`git mv`）**、跨模块全局守卫改造与预算收紧、修改 `.github/` CI 工作流或非指针 `CLAUDE.md`、制定 `docs/contributors.md` 社区策略 |
 
-三层信号(结构性 → 分级映射表 → 断言比对)逐条定位;构建产物、`.gitignore` 忽略目录与 submodule 镜像目录在排除名单里,绝不代改;不确定的漂移与映射表腐烂行会列为待审。
+所有权限与阈值均可在目标仓库 `.agents-map.json` 中自定义。
 
-**audit —— 健康体检与结构演进** —— 不依赖 git diff 的全量或局部(`scope_dir`)检查,只读:
+## 项目工程配置、Harness 挂载与 CI 门禁
 
-```
-/agents-map audit [scope_dir]
-```
-
-查链接、行数提示、根篇可达性、`CLAUDE.md` 非指针冲突,外加 `agents_map_tools.sh audit-metrics` 产出的「高变更目录 × 文档新鲜度」矩阵与加权代码量;`--structure` 还做**代码位置体检**:文件扇出、目录扇出、根目录杂物、错位文件、碎目录/壳目录、兄弟不对称、测试落点漂移、文档位置断言脱节。输出下拆/上合/归位建议。建议不自动执行,经确认后由 init 或 sync 落地;涉及代码位置的是搬移提案,交给 restructure。
-
-**restructure —— 代码归位与重组（需批准）** —— 平铺源文件约超过 20 个、直接子目录约超过 15 个，或代码放置与项目约定不符时，先检查实际定位困难和模块边界。有证据支持搬移时再提案。
-
-```
-/agents-map restructure
-```
-
-audit 或此命令产出**搬移提案**(文件或子目录→目标位置,逐项带证据与风险标注;重组类聚类、分层类按现有子目录分组、归位类单文件举证),逐目录批准后执行:每簇一批纯 `git mv` 提交,随批跑构建+测试,失败即回滚该批;文档树在同一阶段跟随新结构生长。会改掉已发布导入路径、且仓外消费者不可见的搬移(Go 最典型)默认仅提案。sync 永不移动代码。
-
-## 为什么动结构
-
-导航条目较多时，先按任务或稳定的功能域整理入口，链接已有目录和文档。行数和扇出用于发现定位困难；代码搬移应有项目边界、引用关系或工作流的证据。
-
-## 核心特性
-
-- **渐进式披露** —— 根篇常驻、层篇/成员篇按需读,每篇有行数预算(根篇 120–180,硬上限 200),不拿全文喂上下文。
-- **动态拆分** —— 树不设固定层数,子树规模、公开契约数、目录直接平铺源文件数、直接子目录数等信号提示是否需要下拆;文件扇出与目录扇出独立于代码量，用于评估导航。行数预算只在一个 Rust workspace 上对过,其它语言用同一套启发式。
-- **结构演进落地(受控)** —— 目录该拆而没得拆、子目录已经多到路由篇装不下、或文件住错位置时,restructure 阶段带证据提案、逐目录批准、每批一提交随批验证、失败即回滚;skill 从不在无人批准时动代码。
-- **位置治理** —— audit 先产出位置清单,再逐信号核对代码是否住在对的地方(文件扇出 / 目录扇出 / 根目录杂物 / 错位 / 碎目录 / 兄弟不对称 / 测试落点 / 文档位置断言脱节);项目既有落点约定是唯一权威,信号全部 advisory。
-- **漂移路由** —— diff 经三层信号精确落到目标篇节,只改漂移处,保持各篇章节序与文风。
-- **经验回流** —— 项目例外留在项目中，通用经验由维护者审查。
-- **多形态适配** —— Rust、JS/TS、Python、Go、JVM、.NET、Swift、C/C++、PHP、Ruby 按 manifest 识别形态并替换词汇;多语言仓库按子树分别识别。文档语言跟随目标项目,不默认套中文。这些生态共用同一套篇型骨架,没有各自独立的实测行数。
-- **硬规则** —— 只断言代码中实际存在的内容,不写推测性文档;submodule 镜像里的 AGENTS.md 永不编辑。
-
-## 大型项目工程配置与 CI 门禁
-
-在大型多语言仓库中,可在仓库根放置可选的 `.agents-map.json` 持久化项目级例外与阈值覆写:
+在目标仓库根放置可选 `.agents-map.json`，持久化例外目录、拆分阈值与自主治理策略：
 
 ```json
 {
@@ -97,32 +75,54 @@ audit 或此命令产出**搬移提案**(文件或子目录→目标位置,逐�
     "min_sources": 20,
     "root_max_sources": 10,
     "max_child_dirs": 15
+  },
+  "governance": {
+    "lessons_file": "LESSONS.md",
+    "standards_file": "docs/code-standards.md",
+    "subsystems_dir": "docs/subsystems",
+    "contributors_file": "docs/contributors.md",
+    "promotion_threshold": 3,
+    "lessons_max_lines": 400,
+    "rework_window_hours": 48,
+    "large_commit_lines": 300,
+    "retro_commit_interval": 20,
+    "autonomy": {
+      "doc_sync": "auto",
+      "lessons_evolution": "auto",
+      "local_guard": "auto",
+      "global_guard": "propose",
+      "restructure": "propose"
+    }
   }
 }
 ```
 
-PR / CI 可运行静态检查。先检出要检查的提交，确保工作树干净，并拉取 `origin/main` 及可计算共同祖先所需的历史。显式传入的 `--head` 须解析为当前检出的提交。默认将映射命中列为待审，可加 `--strict-mapping` 要求命中的文档在 PR 中有更新。映射命中提示核查，是否需要编辑仍取决于实际契约或导航有无变化。
+除纯 Skill 注入外，还可按需将确定性工具挂载到 Harness Hook、Git `pre-push`、CI 或定时慢环（详见 [references/constraints.md](references/constraints.md) §5）：
 
 ```yaml
-- name: Check AGENTS.md map & PR drift
+# PR / CI 零 LLM 门禁（同时校验 AGENTS.md 与 docs/subsystems/ 源链接漂移）
+- name: Check AGENTS map & subsystem drift
   run: |
     bash path/to/agents-map/scripts/agents_map_tools.sh ci-check \
       --base origin/main --format github .
 ```
 
-## 文档
+## 文档与工具清单
 
-| 文档 | 内容 |
-|------|------|
-| [SKILL.md](SKILL.md) | skill 主定义:Phase 0 推断、三个模式与 restructure 阶段的完整流程 |
-| [references/templates.md](references/templates.md) | 四种 AGENTS.md 篇型骨架(含分级映射与反水词规则)、形态→词汇映射 |
-| [references/splitting.md](references/splitting.md) | 形态识别与动态拆分规则、分阶段建档、行数预算、阈值标定 |
-| [references/layout.md](references/layout.md) | 代码位置体检:位置清单、信号目录、提案分级与判定纪律 |
-| [references/sync-routing.md](references/sync-routing.md) | sync 的三层信号路由算法、分级路由表与噪声排除黑名单 |
-| [references/restructure.md](references/restructure.md) | 代码搬移协议:聚类取证、批准门、执行与回滚、语言机制、大团队禁移清单 |
-| [scripts/check_agents_docs.sh](scripts/check_agents_docs.sh) | 体系自检脚本:链接/行数/章节/索引闭合/`CLAUDE.md` 冲突 + 增量位置信号(`--structure --paths --json`) |
-| [scripts/agents_map_tools.sh](scripts/agents_map_tools.sh) | 确定性工具链:`sync-plan` / `audit-metrics` / `ci-check` |
-| [evals/README.md](evals/README.md) | 任务效果与路由准确率基准评测方案设计 |
+| 文档 / 脚本 | 内容 |
+|---|---|
+| [SKILL.md](SKILL.md) | Skill 主协议：无命令全生命周期自主注入流程、自主权限分级与渐进加载路由 |
+| [references/constraints.md](references/constraints.md) | 四层约束倒金字塔、多语言 L2 守卫/Twin Guard 模式、有机进阶阶梯与 Harness/CI 挂载 |
+| [references/constraint-templates.md](references/constraint-templates.md) | 自维持协议嵌入片段 + `LESSONS.md` / `docs/code-standards.md` / `docs/subsystems/` / `docs/contributors.md` / `.agents/setup` 模板 |
+| [references/evolution-loop.md](references/evolution-loop.md) | 进化慢环协议：实时与批量复盘、三振晋升、软转硬下沉、约束 GC 压实与 Eval 成对沉淀 |
+| [references/templates.md](references/templates.md) | 四种 `AGENTS.md` 篇型骨架（含自维持检查表、分级映射与反水词规则）与形态词汇映射 |
+| [references/splitting.md](references/splitting.md) | 形态识别、动态拆分规则、纵向目录篇 vs 横向子系统篇分工与有机生长原则 |
+| [references/sync-routing.md](references/sync-routing.md) | 三层信号路由（含 `docs/subsystems/` 源链接反向路由与分级映射表） |
+| [references/layout.md](references/layout.md) | L1 代码位置体检：位置清单、8 类位置信号、提案分级与判定纪律 |
+| [references/restructure.md](references/restructure.md) | L1 代码搬移门禁协议：聚类取证、逐目录批准、纯 `git mv` 分批验证与回滚 |
+| [scripts/check_agents_docs.sh](scripts/check_agents_docs.sh) | 确定性自检：链接/可达性/行预算/`CLAUDE.md` 双指针兼容 + 治理文档与增量结构信号 |
+| [scripts/agents_map_tools.sh](scripts/agents_map_tools.sh) | 确定性工程工具链：`pulse` / `retro-scan` / `sync-plan` / `audit-metrics` / `ci-check` |
+| [evals/README.md](evals/README.md) | 基准评测、自主静默度与失败样本成对消融评测方案 |
 
 ## 仓库
 
@@ -131,4 +131,4 @@ PR / CI 可运行静态检查。先检出要检查的提交，确保工作树干
 
 ## 验证与局限
 
-运行 `python3 -m unittest discover -s tests` 检查校验器与工具链夹具。同步锚点和语义路由均为启发式，不能证明文档没有漂移；浅克隆或缺少历史时需要完整审查。跨工具兼容性仍在持续验证，任务收益评测见 [evals/README.md](evals/README.md)。
+运行 `python3 -m unittest discover -s tests` 校验全部确定性工具链与边界夹具。同步基线、返工聚类与语义路由均属确定性启发式，不能替代真实的单元测试、反假绿验证与代码审查；浅克隆或无 git 历史时会显式声明覆盖限制。
