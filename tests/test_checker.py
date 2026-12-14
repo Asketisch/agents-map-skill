@@ -513,6 +513,126 @@ class CheckerTests(unittest.TestCase):
             self.assertEqual(len(data['errors']), 0)
             self.assertTrue(any(item['kind'] == 'file_fanout' for item in data['structure']))
 
+    def test_claude_md_dual_pointer_with_lessons_no_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'AGENTS.md').write_text('# Root\n')
+            (root / 'LESSONS.md').write_text('# Lessons\n')
+            (root / 'CLAUDE.md').write_text('@AGENTS.md\n@LESSONS.md\n')
+            result = self.run_check(root, '--json')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            data = json.loads(result.stdout)
+            self.assertEqual(data['claude_conflicts'], [])
+            self.assertEqual(data['warnings'], [])
+            self.assertEqual(data['governance']['tier'], 'standard')
+
+    def test_governance_docs_links_indexing_bloat_and_structure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src').mkdir()
+            (root / 'src/real.py').write_text('x = 1\n')
+            (root / 'docs/subsystems').mkdir(parents=True)
+            (root / 'AGENTS.md').write_text(
+                '# Root\n'
+                '[Subsystems](docs/subsystems/README.md)\n'
+                '[Lessons](LESSONS.md)\n'
+            )
+            (root / 'docs/subsystems/README.md').write_text(
+                '# Subsystems\n[Routing](routing.md)\n'
+            )
+            (root / 'docs/subsystems/routing.md').write_text(
+                '# Routing\n'
+                '[Real](../../src/real.py)\n'
+                '[Dead](../../src/missing.py)\n'
+                'Uses `src/ghost.py`.\n'
+            )
+            (root / 'docs/subsystems/orphan.md').write_text('# Orphan\n')
+            (root / 'docs/code-standards.md').write_text('# Standards\n[Broken](nope.md)\n')
+            (root / 'LESSONS.md').write_text(
+                '# Lessons\n'
+                '[OldLink](deleted/old.md)\n'
+                'Historical `deleted/removed.py`.\n'
+                + '\n'.join(f'line {i}' for i in range(15))
+                + '\n'
+            )
+            (root / '.agents-map.json').write_text(
+                json.dumps({'governance': {'lessons_max_lines': 10}})
+            )
+
+            result = self.run_check(root, '--structure', '--json')
+            self.assertEqual(result.returncode, 1, result.stdout)
+            data = json.loads(result.stdout)
+            err_docs = {(e['doc'], e['kind']) for e in data['errors']}
+            self.assertIn(('docs/subsystems/routing.md', 'broken_link'), err_docs)
+            self.assertIn(('docs/code-standards.md', 'broken_link'), err_docs)
+            # LESSONS.md 的历史死链仅作 warning，不阻断
+            self.assertNotIn(('LESSONS.md', 'broken_link'), err_docs)
+
+            warn_kinds = {(w['doc'], w['kind']) for w in data['warnings']}
+            self.assertIn(('LESSONS.md', 'lessons_broken_link'), warn_kinds)
+            self.assertIn(('LESSONS.md', 'lessons_bloat'), warn_kinds)
+            self.assertIn(('docs/subsystems/README.md', 'unindexed_subsystem'), warn_kinds)
+            self.assertIn(('AGENTS.md', 'unlinked_governance'), warn_kinds)
+
+            stale_docs = {s['path'] for s in data['structure'] if s['kind'] == 'stale_path'}
+            self.assertIn('docs/subsystems/routing.md', stale_docs)
+            self.assertNotIn('LESSONS.md', stale_docs)
+
+    def test_governance_warnings_silent_under_unrelated_paths_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src').mkdir()
+            (root / 'src/normal.py').write_text('x = 1\n')
+            (root / 'src/other.py').write_text('y = 2\n')
+            (root / 'AGENTS.md').write_text('# Root\n')
+            (root / 'LESSONS.md').write_text('# Lessons\n' + 'line\n' * 50)
+            (root / '.agents-map.json').write_text(
+                json.dumps({'governance': {'lessons_max_lines': 10}})
+            )
+            result = self.run_check(root, '--structure', '--paths', 'src/normal.py', '--json')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            data = json.loads(result.stdout)
+            self.assertEqual(data['errors'], [])
+            self.assertEqual(data['warnings'], [])
+            self.assertEqual(data['structure'], [])
+
+    def test_plural_tests_scripts_os_paths_bundle_dotdirs_and_sibling_examples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'crates/host/src/mcp').mkdir(parents=True)
+            (root / 'crates/host/src/mcp.rs').write_text('pub fn init() {}\n')
+            (root / 'crates/host/src/mcp/elicitation_tests.rs').write_text('#[test] fn ok() {}\n')
+            (root / 'crates/host/src/state/reload').mkdir(parents=True)
+            (root / 'crates/host/src/state/reload.rs').write_text('mod smart_prompt;\n')
+            (root / 'crates/host/src/state/reload/smart_prompt.rs').write_text('pub fn run() {}\n')
+            (root / 'crates/host/src/state/reload/tests.rs').write_text('#[test] fn r() {}\n')
+            (root / 'scripts').mkdir()
+            (root / 'scripts/build.sh').write_text('#!/usr/bin/env bash\n')
+            (root / 'scripts/helper.py').write_text('print(1)\n')
+            (root / 'docs/guides').mkdir(parents=True)
+            (root / 'docs/architecture').mkdir(parents=True)
+            (root / 'docs/guides/user-guide.md').write_text('# Guide\n')
+            (root / 'docs/AGENTS.md').write_text(
+                '# Docs\nUse `../guides/user-guide.md`.\n'
+            )
+            (root / '.gitignore').write_text('.runtime/\n')
+            (root / '.runtime/candidates').mkdir(parents=True)
+            (root / 'AGENTS.md').write_text(
+                '# Root\n'
+                '[Docs](docs/AGENTS.md)\n'
+                'OS `/usr/bin/cef/`, bundle `Contents/Frameworks/App.app`, '
+                'runtime `.runtime/candidates`, missing `crates/host/missing.rs`.\n'
+            )
+            result = self.run_check(root, '--structure', '--json')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            data = json.loads(result.stdout)
+            kinds_paths = {(item['kind'], item['path']) for item in data['structure']}
+            self.assertNotIn(('lonely_dir', 'crates/host/src/mcp'), kinds_paths)
+            self.assertNotIn(('lonely_dir', 'crates/host/src/state/reload'), kinds_paths)
+            self.assertNotIn(('lonely_dir', 'scripts'), kinds_paths)
+            stale_targets = {item.get('target') for item in data['structure'] if item['kind'] == 'stale_path'}
+            self.assertEqual(stale_targets, {'crates/host/missing.rs'})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -20,7 +20,9 @@ from agents_map_common import (  # noqa: E402
     ENTRY_DIRS,
     ENTRY_STEMS,
     RepoFilter,
+    SCRIPT_EXTS,
     discover_agents_docs,
+    discover_governance_docs,
     is_convention_wrapper,
     is_source_file,
     load_config,
@@ -46,6 +48,12 @@ LINE_REF_RE = re.compile(r'(?:#L\d+(?:-L?\d+)?|:\d+(?:-\d+|:\d+)?)$')
 PATHISH_RE = re.compile(r'\.[A-Za-z0-9]{1,8}$')
 DIR_ASCII_RE = re.compile(r'^[A-Za-z0-9_.\-/]+$')
 PATH_TOKEN_SKIP = set(' <>{*|$~"\'?=()[]&;')
+OS_ABS_PREFIXES = (
+    '/usr/', '/etc/', '/var/', '/tmp/', '/opt/', '/bin/', '/sbin/',
+    '/dev/', '/proc/', '/sys/', '/home/', '/root/',
+    '/Applications/', '/Library/', '/System/', '/Volumes/',
+)
+BUNDLE_INTERNALS_RE = re.compile(r'^Contents/(?:Frameworks|Resources|MacOS)/')
 
 
 def strip_fences(content: str) -> str:
@@ -85,13 +93,14 @@ def is_claude_pointer(claude_path: Path) -> bool:
     return len(lines) <= 5 and ('AGENTS.md' in joined or '@AGENTS.md' in joined)
 
 
-def resolve_scope_paths(root: Path, raw_paths: list[str]) -> tuple[set[Path], set[Path], set[Path]] | None:
-    """将 --paths 参数解析为 (direct_dirs_recursive, exact_parent_dirs, ancestor_targets)。"""
+def resolve_scope_paths(root: Path, raw_paths: list[str]) -> tuple[set[Path], set[Path], set[Path], set[Path]] | None:
+    """将 --paths 参数解析为 (direct_dirs_recursive, exact_parent_dirs, ancestor_targets, explicit_files)。"""
     if not raw_paths:
         return None
     direct_dirs: set[Path] = set()
     exact_dirs: set[Path] = set()
     ancestor_targets: set[Path] = set()
+    explicit_files: set[Path] = set()
     for item in raw_paths:
         for part in item.split(','):
             token = part.strip()
@@ -102,6 +111,7 @@ def resolve_scope_paths(root: Path, raw_paths: list[str]) -> tuple[set[Path], se
             if not (resolved == root or resolved.is_relative_to(root)):
                 continue
             if resolved.is_file():
+                explicit_files.add(resolved)
                 target_dir = resolved.parent
                 exact_dirs.add(target_dir)
             elif resolved.is_dir():
@@ -118,7 +128,55 @@ def resolve_scope_paths(root: Path, raw_paths: list[str]) -> tuple[set[Path], se
                 if cur == root:
                     break
                 cur = cur.parent
-    return direct_dirs, exact_dirs, ancestor_targets
+    return direct_dirs, exact_dirs, ancestor_targets, explicit_files
+
+
+def _check_markdown_links(
+    doc: Path,
+    root: Path,
+    result: dict,
+    broken_as_warning: bool = False,
+) -> set[Path]:
+    """检查单篇 Markdown 文档的本地相对链接，返回已解析且存在的目标路径集合。"""
+    resolved_targets: set[Path] = set()
+    try:
+        content = doc.read_text(encoding='utf-8')
+    except OSError:
+        return resolved_targets
+    rel = doc.relative_to(root).as_posix()
+    for target in extract_link_targets(content):
+        url = urlsplit(target)
+        if url.scheme or url.netloc or target.startswith('#'):
+            continue
+        path = unquote(url.path)
+        if not path:
+            continue
+        dest = (root / path.lstrip('/') if path.startswith('/') else doc.parent / path).resolve()
+        if not dest.exists():
+            if broken_as_warning:
+                result['warnings'].append({
+                    'doc': rel,
+                    'kind': 'lessons_broken_link',
+                    'target': target,
+                    'message': f'{rel}: 历史链接已失效 -> {target}',
+                })
+            else:
+                result['errors'].append({
+                    'doc': rel,
+                    'kind': 'broken_link',
+                    'target': target,
+                    'message': f'{rel}: 死链 -> {target}',
+                })
+        elif not (dest == root or dest.is_relative_to(root)):
+            result['warnings'].append({
+                'doc': rel,
+                'kind': 'external_link',
+                'target': target,
+                'message': f'{rel}: 链接指向仓库根目录之外 -> {target}',
+            })
+        else:
+            resolved_targets.add(dest)
+    return resolved_targets
 
 
 def is_in_scope(path: Path, direct_dirs: set[Path], exact_dirs: set[Path]) -> bool:
@@ -167,6 +225,10 @@ def check_stale_backtick_paths(
         if t in reported:
             continue
 
+        if t.startswith(OS_ABS_PREFIXES):
+            continue
+        if BUNDLE_INTERNALS_RE.match(t):
+            continue
         if t.startswith('..'):
             try:
                 rel_dest = (doc.parent / t).resolve()
@@ -176,12 +238,29 @@ def check_stale_backtick_paths(
                 continue
             if rel_dest.exists():
                 continue
+            # 目录索引篇（如 docs/AGENTS.md）常举例其直接子目录之间如何用 ../<sibling> 互链
+            found_from_child = False
+            try:
+                for child_dir in doc.parent.iterdir():
+                    if not child_dir.is_dir() or child_dir.name.startswith('.'):
+                        continue
+                    sub_dest = (child_dir / t).resolve()
+                    if sub_dest.is_relative_to(root) and sub_dest.exists():
+                        found_from_child = True
+                        break
+            except OSError:
+                pass
+            if found_from_child:
+                continue
         else:
-            if any((base / t).exists() or (base / 'src' / t).exists() for base in bases):
+            repo_rel = t.removeprefix('/')
+            if any((base / repo_rel).exists() or (base / 'src' / repo_rel).exists() for base in bases):
                 continue
 
-        first_seg = t.lstrip('./').split('/')[0]
-        if first_seg in repo_filter.cfg['exclude_dirs']:
+        first_seg = t.removeprefix('./').removeprefix('/').split('/')[0]
+        if first_seg in repo_filter.cfg['exclude_dirs'] or first_seg in repo_filter.ignored_dirs:
+            continue
+        if first_seg.startswith('.') and not (root / first_seg).exists():
             continue
         if any(t == sm or t.startswith(sm + '/') for sm in repo_filter.submodules):
             continue
@@ -215,15 +294,30 @@ def run_check(
     cfg = load_config(root, config_path)
     repo_filter = RepoFilter(root, cfg)
     thresholds = cfg['thresholds']
+    gov_docs = discover_governance_docs(root, cfg)
     scope = resolve_scope_paths(root, raw_paths or [])
-    direct_dirs, exact_dirs, ancestor_targets = scope if scope else (set(), set(), set())
+    direct_dirs, exact_dirs, ancestor_targets, explicit_files = scope if scope else (set(), set(), set(), set())
     has_scope = scope is not None
+
+    def gov_in_scope(path: Path) -> bool:
+        if not has_scope:
+            return True
+        return path in explicit_files or any(path == d or path.is_relative_to(d) for d in direct_dirs)
 
     result = {
         'root': str(root),
         'doc_count': 0,
         'multi_repo_workspace': repo_filter.multi_repo_workspace,
         'config_file': cfg['config_file'],
+        'governance': {
+            'tier': gov_docs['inferred_tier'],
+            'lessons': gov_docs['lessons_rel'],
+            'standards': gov_docs['standards_rel'],
+            'contributors': gov_docs['contributors_rel'],
+            'subsystems_index': gov_docs['subsystems_index_rel'],
+            'subsystems_count': len(gov_docs['subsystems']),
+            'agent_setup': gov_docs['agent_setup_rels'],
+        },
         'errors': [],
         'warnings': [],
         'structure': [],
@@ -338,6 +432,86 @@ def run_check(
             'message': '未发现任何 AGENTS.md，仅输出结构初筛信号',
         })
 
+    # 存在感知的约束体系治理文档检查（未启用约束文档或 --paths 仅指向无关源码时保持 0 噪音）
+    if gov_docs['all_files']:
+        sub_index = gov_docs['subsystems_index']
+        sub_index_targets: set[Path] = set()
+        for gdoc in [p for p in (gov_docs['standards'], gov_docs['contributors'], sub_index) if p is not None]:
+            if gov_in_scope(gdoc):
+                targets = _check_markdown_links(gdoc, root, result, broken_as_warning=False)
+                if gdoc == sub_index:
+                    sub_index_targets = targets
+        for sub_doc in gov_docs['subsystems']:
+            if gov_in_scope(sub_doc):
+                _check_markdown_links(sub_doc, root, result, broken_as_warning=False)
+
+        if sub_index is not None and gov_docs['subsystems'] and gov_in_scope(sub_index):
+            sub_index_rel = sub_index.relative_to(root).as_posix()
+            for sub_doc in gov_docs['subsystems']:
+                if sub_doc.resolve() not in sub_index_targets:
+                    sub_rel = sub_doc.relative_to(root).as_posix()
+                    result['warnings'].append({
+                        'doc': sub_index_rel,
+                        'kind': 'unindexed_subsystem',
+                        'target': sub_rel,
+                        'message': f'{sub_index_rel}: 未索引子系统参考 -> {sub_rel}',
+                    })
+
+        lessons_doc = gov_docs['lessons']
+        if lessons_doc is not None and gov_in_scope(lessons_doc):
+            _check_markdown_links(lessons_doc, root, result, broken_as_warning=True)
+            try:
+                lesson_lines = lessons_doc.read_text(encoding='utf-8').splitlines()
+            except OSError:
+                lesson_lines = []
+            max_lesson_lines = cfg['governance']['lessons_max_lines']
+            if max_lesson_lines > 0 and len(lesson_lines) > max_lesson_lines:
+                lessons_rel = lessons_doc.relative_to(root).as_posix()
+                result['warnings'].append({
+                    'doc': lessons_rel,
+                    'kind': 'lessons_bloat',
+                    'lines': len(lesson_lines),
+                    'limit': max_lesson_lines,
+                    'message': f'{lessons_rel}: {len(lesson_lines)} 行 > {max_lesson_lines}，建议晋升满 3 次教训并压实归档历史条目',
+                })
+
+        root_agents = root / 'AGENTS.md'
+        if root_agents.is_file() and gov_in_scope(root_agents):
+            root_targets: set[Path] = set()
+            try:
+                root_content = root_agents.read_text(encoding='utf-8')
+            except OSError:
+                root_content = ''
+            for target in extract_link_targets(root_content):
+                url = urlsplit(target)
+                if url.scheme or url.netloc or target.startswith('#'):
+                    continue
+                path = unquote(url.path)
+                if not path:
+                    continue
+                dest = (root / path.lstrip('/') if path.startswith('/') else root / path).resolve()
+                root_targets.add(dest)
+            claude_root = root / 'CLAUDE.md'
+            claude_text = ''
+            if claude_root.is_file():
+                try:
+                    claude_text = claude_root.read_text(encoding='utf-8')
+                except OSError:
+                    claude_text = ''
+            for entry_doc in (gov_docs['lessons'], gov_docs['standards'], sub_index, gov_docs['contributors']):
+                if entry_doc is None:
+                    continue
+                entry_rel = entry_doc.relative_to(root).as_posix()
+                linked_in_root = entry_doc.resolve() in root_targets
+                linked_in_claude = (entry_doc == gov_docs['lessons'] and entry_rel in claude_text)
+                if not linked_in_root and not linked_in_claude:
+                    result['warnings'].append({
+                        'doc': 'AGENTS.md',
+                        'kind': 'unlinked_governance',
+                        'target': entry_rel,
+                        'message': f'AGENTS.md: 根篇未链接已存在的治理文档 -> {entry_rel}',
+                    })
+
     if structure:
         source_dirs: set[Path] = set()
         nodes: list[tuple[Path, list[str], list[str]]] = []
@@ -451,6 +625,13 @@ def run_check(
             # 碎目录（单源文件且无源子目录且兄弟目录不以单文件为主）
             if len(sources) != 1 or base.name in ENTRY_DIRS or Path(sources[0]).stem in ENTRY_STEMS:
                 continue
+            if base == root / 'scripts':
+                continue
+            # Rust 同名模块伴生目录（如 state/reload.rs + state/reload/{smart_prompt.rs, tests.rs}）属于语言布局惯例
+            if Path(sources[0]).suffix == '.rs' and (base.parent / f'{base.name}.rs').is_file():
+                continue
+            if sum(1 for fn in non_hidden_files if is_source_file(fn) or Path(fn).suffix.lower() in SCRIPT_EXTS) > 1:
+                continue
             if has_sub_sources:
                 continue
             singles = single_sources_by_parent[base.parent] - 1
@@ -466,6 +647,9 @@ def run_check(
         for doc in docs:
             if doc in checked_docs:
                 result['structure'].extend(check_stale_backtick_paths(doc, root, repo_filter))
+        for sub_doc in gov_docs['subsystems']:
+            if gov_in_scope(sub_doc):
+                result['structure'].extend(check_stale_backtick_paths(sub_doc, root, repo_filter))
 
     return result
 

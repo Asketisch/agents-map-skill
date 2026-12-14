@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """AGENTS Map 确定性工程工具链（仅依赖 Python 3 标准库）。
 
-提供三个面向大型项目与 CI 的子命令：
-- sync-plan     : 收集各 AGENTS.md 独立基线与 diff，计算信号 1/2 路由及映射表腐烂
-- audit-metrics : 产出高变更目录 × 文档新鲜度矩阵 + 子树加权代码量（tokei 或内置近似）
-- ci-check      : 面向 PR / CI 的零 LLM 门禁（链接/可达性/失效断言 + PR 映射漂移检查）
+提供面向 Harness 自主注入、大型项目与 CI 的五个子命令：
+- pulse         : 统一高速感知引擎（状态/增量漂移/结构/慢环触发 → 静默或输出 auto_apply/propose 动作）
+- retro-scan    : 进化慢环扫描器（水位线后 git 返工/绕过挖掘 + LESSONS.md 三振待晋升与膨胀解析）
+- sync-plan     : 收集各 AGENTS.md / docs/subsystems/*.md 独立基线与 diff，计算三层信号路由
+- audit-metrics : 产出高变更目录 × 文档新鲜度矩阵 + 子树加权代码量 + 约束治理健康摘要
+- ci-check      : 面向 PR / CI 的零 LLM 门禁（链接/可达性/失效断言 + PR 映射与子系统漂移检查）
 """
 import argparse
 import json
@@ -16,20 +18,26 @@ import sys
 import time
 from bisect import bisect_left
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from agents_map_common import (  # noqa: E402
+    MANIFEST_FILES,
     RepoFilter,
+    SCRIPT_EXTS,
+    TEST_NAME_RE,
     discover_agents_docs,
+    discover_governance_docs,
+    is_governance_doc_rel,
     is_source_file,
     load_config,
     matches_any_pattern,
     nearest_agents_doc,
 )
-from check_agents_docs import run_check  # noqa: E402
+from check_agents_docs import extract_link_targets, run_check  # noqa: E402
 
 # splitting.md 语言密度系数表（以 Rust/Python = 1.0 为基线）
 LANG_WEIGHTS = {
@@ -70,6 +78,56 @@ TOP_LEVEL_WATCH_DIRS = ('scripts/', 'tests/', 'sdks/', '.github/', 'docs/')
 
 LINK_OR_CODE_RE = re.compile(r'\[[^\]]*\]\(([^)\s]+)\)|`([^`\n]+)`')
 BOLD_OR_CODE_RE = re.compile(r'\*\*([^*\n]+)\*\*|`([^`\n]+)`')
+
+LOCK_OR_GENERATED_NAMES = frozenset({
+    'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'Cargo.lock',
+    'go.sum', 'poetry.lock', 'uv.lock', 'composer.lock', 'Gemfile.lock',
+    'Podfile.lock',
+})
+
+WATERMARK_RE = re.compile(
+    r'<!--\s*reviewed-through\s*:\s*([0-9a-fA-F]{7,40})(?:\s*\(([^)]+)\))?\s*-->'
+)
+ARCHIVE_SECTION_RE = re.compile(
+    r'moved to (?:the )?code standards|promoted|retired|superseded|archived|已晋升|已归档|已退场',
+    re.IGNORECASE,
+)
+SEEN_RE = re.compile(
+    r'(?:Seen|复现|出现)\s*(\d+)\s*(?:[×xX]|次)\s*(?:\(([^)]*)\))?',
+    re.IGNORECASE,
+)
+DATE_TOKEN_RE = re.compile(r'\b(?:\d{4}-\d{2}-\d{2}|\d{2}-\d{2})\b')
+ALREADY_MOVED_RE = re.compile(
+    r'(?:moved to|is in) (?:the )?code standards|see \[moved to the code standards\]|已晋升至|已移入永久规范',
+    re.IGNORECASE,
+)
+REVERT_RE = re.compile(r'^(?:revert\b|回退[:：])|this reverts commit\b', re.IGNORECASE)
+FIX_SUBJECT_RE = re.compile(
+    r'\b(?:fix(?:es|ed|ing)?|bug|hotfix|revert|regress(?:ion)?|repair|broken|oops|follow-?up|retry|patch)\b'
+    r'|修复|修补|回退|返工|兜底|误报|漏掉|回归',
+    re.IGNORECASE,
+)
+VERIFICATION_RECORD_RE = re.compile(
+    r'\b(?:test(?:s|ed|ing)?|spec|vet|lint|build|check(?:s|ed)?|verif(?:y|ied|ication)|pass(?:ed)?|green|red|fail(?:ed|s)?|ok|not run|ran|running|pytest|unittest|vitest|jest|cargo test|go test|npm test)\b'
+    r'|验证|测试|单测|通过|未运行|未执行|回归|构建|自检',
+    re.IGNORECASE,
+)
+BYPASS_PATTERNS = (
+    (re.compile(r'same on (?:origin/)?main|fails? (?:the )?same on (?:origin/)?main|在\s*(?:origin/)?main\s*上也挂', re.I), 'fails_same_on_main'),
+    (re.compile(r'still running at push|still running\b|result follows|run later|测试还在跑|回头补上|稍后补', re.I), 'unfinished_verification'),
+    (re.compile(r'--no-verify|skip(?:ped|ping)?\s+tests?|跳过测试|跳过检查', re.I), 'skipped_checks'),
+    (re.compile(r'(?:raise|bump|increase)\w*\s+(?:the\s+)?(?:size\s+|script\s+|alloc\s+)?budget|调高.*(?:上限|预算)', re.I), 'budget_raised'),
+)
+CI_FOLLOWUP_RE = re.compile(
+    r'\b(?:fix(?:es|ed|ing)?\s+(?:ci|lint|fmt|gofmt|format|guard|tests?|build|flake)|gofmt|red on (?:main|ci))\b'
+    r'|^(?:fix|chore)\([^)]*\b(?:ci|lint|fmt|test|gate|build|docs-gate)\b[^)]*\)\s*:'
+    r'|修复\s*(?:ci|lint|格式|单测|守卫|构建)',
+    re.IGNORECASE,
+)
+
+DOC_OR_DATA_EXTS = frozenset({
+    '.md', '.mdx', '.txt', '.rst', '.svg', '.png', '.jpg', '.jpeg', '.ico', '.icns',
+})
 
 
 def _run_git(root: Path, args: list[str], binary: bool = False, timeout: int = 15):
@@ -265,8 +323,8 @@ def glob_to_regex(pattern: str) -> re.Pattern:
     return re.compile(''.join(out))
 
 
-def _resolve_doc_target(raw_target: str, source_doc: Path, root: Path) -> str | None:
-    """将映射表目标解析为相对仓库根的 AGENTS.md 路径。"""
+def _resolve_doc_target(raw_target: str, source_doc: Path, root: Path, cfg: dict | None = None) -> str | None:
+    """将映射表目标解析为相对仓库根的 AGENTS.md 或受治理约束文档路径。"""
     t = raw_target.strip().strip('<>').split('#')[0].split('?')[0].rstrip('/')
     if not t or '://' in t or t.startswith('mailto:'):
         return None
@@ -278,13 +336,16 @@ def _resolve_doc_target(raw_target: str, source_doc: Path, root: Path) -> str | 
         resolved = resolved / 'AGENTS.md'
     elif resolved.name != 'AGENTS.md' and not resolved.suffix:
         resolved = resolved / 'AGENTS.md'
-    if resolved.name != 'AGENTS.md':
-        return None
-    return resolved.relative_to(root).as_posix()
+    rel = resolved.relative_to(root).as_posix()
+    if resolved.name == 'AGENTS.md':
+        return rel
+    if cfg is not None and is_governance_doc_rel(rel, cfg):
+        return rel
+    return None
 
 
-def parse_mapping_tables(root: Path, docs: list[Path]) -> list[dict]:
-    """从根篇及各级路由篇中解析「代码改动 → 同步更新」映射表（支持 P2 分级路由）。"""
+def parse_mapping_tables(root: Path, docs: list[Path], cfg: dict | None = None) -> list[dict]:
+    """从根篇及各级路由篇中解析「代码改动 → 同步更新」映射表（支持 P2 分级路由与子系统文档）。"""
     rules = []
     for doc in docs:
         try:
@@ -317,7 +378,7 @@ def parse_mapping_tables(root: Path, docs: list[Path]) -> list[dict]:
                                 raw_t = link_m.group(1) or link_m.group(2)
                                 if not raw_t:
                                     continue
-                                norm_t = _resolve_doc_target(raw_t, doc, root)
+                                norm_t = _resolve_doc_target(raw_t, doc, root, cfg)
                                 if norm_t and norm_t not in targets:
                                     targets.append(norm_t)
                             if patterns and targets:
@@ -350,6 +411,73 @@ def parse_mapping_tables(root: Path, docs: list[Path]) -> list[dict]:
     return rules
 
 
+def _build_subsystem_source_index(
+    root: Path,
+    gov_docs: dict,
+    repo_filter: RepoFilter,
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """解析 docs/subsystems/*.md 中的本地源码链接，建立 source -> [subsystem_doc] 反向索引。"""
+    file_index: dict[str, set[str]] = {}
+    dir_index: dict[str, set[str]] = {}
+    sub_dir_prefix = repo_filter.cfg['governance']['subsystems_dir'].strip('/')
+
+    for sub_doc in gov_docs['subsystems']:
+        sub_rel = sub_doc.relative_to(root).as_posix()
+        try:
+            content = sub_doc.read_text(encoding='utf-8')
+        except OSError:
+            continue
+        for target in extract_link_targets(content):
+            url = urlsplit(target)
+            if url.scheme or url.netloc or target.startswith('#'):
+                continue
+            path = unquote(url.path)
+            if not path:
+                continue
+            dest = (root / path.lstrip('/') if path.startswith('/') else sub_doc.parent / path).resolve()
+            if not (dest == root or dest.is_relative_to(root)) or not dest.exists():
+                continue
+            src_rel = dest.relative_to(root).as_posix()
+            if src_rel == '.' or src_rel == sub_rel:
+                continue
+            if sub_dir_prefix and (src_rel == sub_dir_prefix or src_rel.startswith(sub_dir_prefix + '/')):
+                continue
+            if is_governance_doc_rel(src_rel, repo_filter.cfg) or src_rel == 'AGENTS.md' or src_rel.endswith('/AGENTS.md'):
+                continue
+            if is_excluded_rel_path(src_rel, repo_filter):
+                continue
+            if dest.is_dir():
+                dir_index.setdefault(src_rel, set()).add(sub_rel)
+            else:
+                file_index.setdefault(src_rel, set()).add(sub_rel)
+
+    return (
+        {k: sorted(v) for k, v in file_index.items()},
+        {k: sorted(v) for k, v in dir_index.items()},
+    )
+
+
+def _match_subsystem_links(
+    rel_posix: str,
+    subsystem_index: tuple[dict[str, list[str]], dict[str, list[str]]] | None,
+) -> list[str]:
+    """根据源码文件路径查找链接了它的横向子系统参考文档。"""
+    if not subsystem_index or not rel_posix:
+        return []
+    file_index, dir_index = subsystem_index
+    matched: set[str] = set()
+    if rel_posix in file_index:
+        matched.update(file_index[rel_posix])
+    if dir_index:
+        cur = Path(rel_posix).parent
+        while cur != Path('.'):
+            key = cur.as_posix()
+            if key in dir_index:
+                matched.update(dir_index[key])
+            cur = cur.parent
+    return sorted(matched)
+
+
 def extract_assertion_candidates(doc_path: Path, limit: int = 25) -> list[str]:
     """提取文档「契约/同步点/禁止事项」小节下的加粗断言与反引号标识符清单，供 Agent 做信号 3 核查。"""
     try:
@@ -363,7 +491,14 @@ def extract_assertion_candidates(doc_path: Path, limit: int = 25) -> list[str]:
         stripped = ln.strip()
         if stripped.startswith('#'):
             lower = stripped.lower()
-            in_section = any(k in lower for k in ('契约', '同步点', '禁止', 'contract', 'forbidden', 'prohibit', 'invariant'))
+            in_section = any(
+                k in lower for k in (
+                    '契约', '同步点', '禁止', '约束', '不变量',
+                    'contract', 'forbidden', 'prohibit', 'invariant',
+                    'responsibilit', 'constraint', 'boundary', 'failure',
+                    'compatib', 'source of truth',
+                )
+            )
             continue
         if not in_section:
             continue
@@ -377,8 +512,14 @@ def extract_assertion_candidates(doc_path: Path, limit: int = 25) -> list[str]:
     return candidates
 
 
-def is_public_entry_file(rel_posix: str) -> bool:
+def is_public_entry_file(rel_posix: str, doc_dir: str | None = None) -> bool:
     name = Path(rel_posix).name
+    if name == 'mod.rs' and doc_dir is not None:
+        # Rust 深层子模块 mod.rs 仅在其直接位于归属文档根目录或其 src/ 下时才视为该文档公开入口
+        parent = Path(rel_posix).parent.as_posix()
+        allowed = {doc_dir, f'{doc_dir}/src'} if doc_dir != '.' else {'.', 'src'}
+        if parent not in allowed:
+            return False
     if name in ENTRY_FILE_NAMES:
         return True
     if name.endswith(('.h', '.hpp', '.hh')) and ('include/' in rel_posix or '/src/' not in rel_posix):
@@ -493,8 +634,9 @@ def _route_change_signals(
     doc_dirs: dict[str, str],
     mapping_rules: list[dict],
     include_ancestor_signal: bool = True,
+    subsystem_index: tuple[dict[str, list[str]], dict[str, list[str]]] | None = None,
 ) -> list[tuple[str, str, dict]]:
-    """对单条变更计算信号 1（结构性）与信号 2（映射表），返回 [(doc_rel, reason, meta)]。"""
+    """对单条变更计算信号 1（结构性 + 子系统源链接）与信号 2（映射表），返回 [(doc_rel, reason, meta)]。"""
     new_p = change['new_path']
     old_p = change['old_path']
     status = change['status']
@@ -504,7 +646,7 @@ def _route_change_signals(
     anc_dir = nearest_agents_doc(new_p, dir_keys)
     if anc_dir is not None:
         target_doc = doc_dirs[anc_dir]
-        pub = is_public_entry_file(new_p)
+        pub = is_public_entry_file(new_p, anc_dir)
         if include_ancestor_signal:
             hits.append((target_doc, 'nearest_ancestor', {'path': new_p, 'public': pub}))
         if pub:
@@ -535,6 +677,13 @@ def _route_change_signals(
             reason = f'mapping:{rule["source_doc"]}#L{rule["line"]}'
             for td in rule['targets']:
                 hits.append((td, reason, {'path': new_p}))
+
+    if subsystem_index is not None:
+        sub_hits: set[str] = set(_match_subsystem_links(new_p, subsystem_index))
+        if old_p:
+            sub_hits.update(_match_subsystem_links(old_p, subsystem_index))
+        for sub_doc in sorted(sub_hits):
+            hits.append((sub_doc, 'subsystem_source_link', {'path': new_p}))
     return hits
 
 
@@ -544,7 +693,7 @@ def compute_sync_plan(
     base_ref: str | None = None,
     config_path: Path | None = None,
 ) -> dict:
-    """运行信号 1（结构性）与信号 2（映射表），产出按目标 AGENTS.md 分组的 sync 计划。"""
+    """运行信号 1（结构性 + 子系统源链接）与信号 2（映射表），产出按目标文档分组的 sync 计划。"""
     root = root.resolve()
     cfg = load_config(root, config_path)
     repo_filter = RepoFilter(root, cfg)
@@ -552,10 +701,18 @@ def compute_sync_plan(
     git_info = get_git_status_info(root)
 
     all_docs, all_doc_rels, doc_dirs = _collect_doc_index(root, repo_filter)
-    baselines = batch_doc_baselines(root, all_doc_rels) if git_info['has_head'] else {rel: None for rel in all_doc_rels}
+    gov_docs = discover_governance_docs(root, cfg)
+    mapping_rules = parse_mapping_tables(root, all_docs, cfg)
+    subsystem_index = _build_subsystem_source_index(root, gov_docs, repo_filter)
+
+    baseline_rels = sorted(
+        set(all_doc_rels)
+        | set(gov_docs['subsystems_rels'])
+        | {td for rule in mapping_rules for td in rule['targets'] if (root / td).is_file()}
+    )
+    baselines = batch_doc_baselines(root, baseline_rels) if git_info['has_head'] else {rel: None for rel in baseline_rels}
     local_changes, local_submodules = _collect_local_changes(root, git_info['has_head'], repo_filter)
     tracked_files = sorted(_collect_tracked_files(root, repo_filter))
-    mapping_rules = parse_mapping_tables(root, all_docs)
 
     unique_patterns = {pat['effective']: pat for rule in mapping_rules for pat in rule['patterns']}
     pattern_matches = {
@@ -604,11 +761,13 @@ def compute_sync_plan(
 
     def apply_change(change: dict, rules: list[dict], doc_candidates: set[str] | None = None) -> None:
         new_p, old_p = change['new_path'], change['old_path']
-        if new_p == 'AGENTS.md' or new_p.endswith('/AGENTS.md'):
+        if new_p == 'AGENTS.md' or new_p.endswith('/AGENTS.md') or is_governance_doc_rel(new_p, cfg):
             return
         if scope_prefix and not _path_in_scope(new_p, scope_prefix) and not (old_p and _path_in_scope(old_p, scope_prefix)):
             return
-        for doc_rel, reason, meta in _route_change_signals(change, root, doc_dirs, rules, include_ancestor_signal=True):
+        for doc_rel, reason, meta in _route_change_signals(
+            change, root, doc_dirs, rules, include_ancestor_signal=True, subsystem_index=subsystem_index,
+        ):
             if doc_candidates is not None and doc_rel not in doc_candidates:
                 continue
             entry = ensure_target(doc_rel)
@@ -628,7 +787,7 @@ def compute_sync_plan(
         if base_ref:
             docs_by_anchor[base_ref] = None
         else:
-            # 规则或跨目录重命名可把作用域内变更路由到仓库任意文档，并按其自身基线取 diff。
+            # 规则、跨目录重命名或子系统源链接可把作用域内变更路由到仓库任意文档，并按其自身基线取 diff。
             for rel, info in baselines.items():
                 if info and info.get('commit'):
                     docs_by_anchor.setdefault(info['commit'], set()).add(rel)
@@ -669,6 +828,7 @@ def compute_sync_plan(
         'scope': scope_prefix or '.',
         'git': git_info,
         'doc_count': len(all_doc_rels),
+        'subsystems_count': len(gov_docs['subsystems']),
         'baselines': baselines,
         'targets': targets_list,
         'stale_mapping_rows': stale_mapping_rows,
@@ -940,6 +1100,9 @@ def compute_audit_metrics(
         })
     node_rows.sort(key=lambda r: r['weighted_loc'], reverse=True)
 
+    gov_docs = discover_governance_docs(root, cfg)
+    gov_summary = _build_governance_summary(root, cfg, gov_docs, git_info)
+
     return {
         'root': str(root),
         'scope': scope_prefix or '.',
@@ -947,9 +1110,857 @@ def compute_audit_metrics(
         'git': git_info,
         'loc_engine': engine,
         'doc_count': len(doc_rels),
+        'governance': gov_summary,
         'freshness_matrix': freshness_matrix[:top],
         'top_churn_dirs': top_churn_dirs,
         'size_summary': node_rows[:max(top, 30)],
+    }
+
+
+def parse_lessons_file(lessons_path: Path, cfg: dict) -> dict:
+    """解析 LESSONS.md 的水位线、行数膨胀、活跃条目、Seen 计数与三振待晋升候选。"""
+    gov = cfg['governance']
+    threshold = gov['promotion_threshold']
+    max_lines = gov['lessons_max_lines']
+    try:
+        raw = lessons_path.read_text(encoding='utf-8')
+    except OSError:
+        return {
+            'exists': False,
+            'lines': 0,
+            'max_lines': max_lines,
+            'bloat': False,
+            'watermark': None,
+            'active_count': 0,
+            'archived_count': 0,
+            'promotion_candidates': [],
+            'near_promotion': [],
+        }
+
+    lines = raw.splitlines()
+    wm_match = WATERMARK_RE.search(raw)
+    watermark = (
+        {
+            'commit': wm_match.group(1),
+            'raw_date': wm_match.group(2).strip() if wm_match.group(2) else None,
+        }
+        if wm_match
+        else None
+    )
+
+    active_entries: list[dict] = []
+    archived_count = 0
+    current_section = ''
+    in_archive = False
+    in_fence = False
+    current: dict | None = None
+
+    def flush_current() -> None:
+        nonlocal current
+        if current is None:
+            return
+        block = ' '.join(ln.strip() for ln in current['lines'] if ln.strip())
+        if not block:
+            current = None
+            return
+        if current['style'] == 'heading':
+            title = current['lines'][0].lstrip('#').strip().strip('*').strip()
+        else:
+            bold_m = re.search(r'\*\*([^*]+)\*\*', block)
+            if bold_m:
+                title = bold_m.group(1).strip()
+            else:
+                title = current['lines'][0].lstrip('- ').strip()
+        title = title.rstrip('.。:：').strip()
+        seen_matches = list(SEEN_RE.finditer(block))
+        declared_seen = 0
+        dates: list[str] = []
+        if seen_matches:
+            last_m = seen_matches[-1]
+            declared_seen = int(last_m.group(1))
+            dates = sorted(set(DATE_TOKEN_RE.findall(last_m.group(2) or '')))
+        distinct_days = len(dates) if dates else declared_seen
+        already_moved = bool(ALREADY_MOVED_RE.search(block))
+        active_entries.append({
+            'title': title[:160],
+            'section': current['section'],
+            'line': current['line'],
+            'declared_seen': declared_seen,
+            'distinct_days': distinct_days,
+            'dates': dates,
+            'already_moved': already_moved,
+        })
+        current = None
+
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if stripped.startswith(('```', '~~~')):
+            in_fence = not in_fence
+            if current is not None:
+                current['lines'].append(line)
+            continue
+        if in_fence:
+            if current is not None:
+                current['lines'].append(line)
+            continue
+
+        if line.startswith('## ') and not line.startswith('### '):
+            flush_current()
+            current_section = line[3:].strip()
+            in_archive = bool(ARCHIVE_SECTION_RE.search(current_section))
+            continue
+
+        if not current_section:
+            continue
+
+        if in_archive:
+            if line.startswith(('- **', '* **', '### ', '**')):
+                archived_count += 1
+            continue
+
+        is_heading_start = line.startswith('### ')
+        is_bold_start = line.startswith('**')
+        is_bullet_start = (
+            line.startswith(('- **', '* **'))
+            and (current is None or current['style'] == 'bullet')
+        )
+        if is_heading_start or is_bold_start or is_bullet_start:
+            flush_current()
+            style = 'heading' if is_heading_start else ('bullet' if is_bullet_start else 'bold')
+            current = {
+                'section': current_section,
+                'line': idx,
+                'style': style,
+                'lines': [line],
+            }
+        elif current is not None:
+            current['lines'].append(line)
+
+    flush_current()
+
+    promotion_candidates = [
+        e for e in active_entries
+        if not e['already_moved'] and e['distinct_days'] >= threshold
+    ]
+    near_promotion = [
+        e for e in active_entries
+        if not e['already_moved'] and threshold > 1 and e['distinct_days'] == threshold - 1
+    ]
+
+    return {
+        'exists': True,
+        'lines': len(lines),
+        'max_lines': max_lines,
+        'bloat': bool(max_lines > 0 and len(lines) > max_lines),
+        'watermark': watermark,
+        'active_count': len([e for e in active_entries if not e['already_moved']]),
+        'archived_count': archived_count + len([e for e in active_entries if e['already_moved']]),
+        'promotion_threshold': threshold,
+        'promotion_candidates': promotion_candidates,
+        'near_promotion': near_promotion,
+    }
+
+
+def _commits_behind_watermark(root: Path, watermark_commit: str | None) -> int | None:
+    if not watermark_commit:
+        return None
+    if not _resolve_commit(root, watermark_commit):
+        return None
+    res = _run_git(root, ['rev-list', '--count', f'{watermark_commit}..HEAD'])
+    if res and res.returncode == 0 and res.stdout.strip().isdigit():
+        return int(res.stdout.strip())
+    return None
+
+
+def _get_head_watermark(root: Path) -> str | None:
+    res = _run_git(root, ['log', '-1', '--format=%h\t%ci', 'HEAD'])
+    if not res or res.returncode != 0 or not res.stdout.strip():
+        return None
+    parts = res.stdout.strip().split('\t', 1)
+    if len(parts) == 2:
+        # 去掉秒数，保持简洁如 2026-10-13 23:30 +0800
+        ts_clean = re.sub(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}):\d{2}', r'\1', parts[1].strip())
+        return f'<!-- reviewed-through: {parts[0]} ({ts_clean}) -->'
+    return f'<!-- reviewed-through: {parts[0]} -->'
+
+
+def _build_governance_summary(root: Path, cfg: dict, gov_docs: dict, git_info: dict) -> dict:
+    """构建约束与治理体系健康摘要，供 audit-metrics / retro-scan / pulse 共享。"""
+    lessons_info = (
+        parse_lessons_file(gov_docs['lessons'], cfg)
+        if gov_docs['lessons'] is not None
+        else None
+    )
+    wm_commit = lessons_info['watermark']['commit'] if (lessons_info and lessons_info['watermark']) else None
+    wm_valid = bool(wm_commit and git_info['has_head'] and _resolve_commit(root, wm_commit))
+    wm_behind = _commits_behind_watermark(root, wm_commit) if wm_valid else None
+
+    return {
+        'tier': gov_docs['inferred_tier'],
+        'has_root_agents': gov_docs['has_root_agents'],
+        'has_claude_md': gov_docs['has_claude_md'],
+        'lessons_file': gov_docs['lessons_rel'],
+        'standards_file': gov_docs['standards_rel'],
+        'contributors_file': gov_docs['contributors_rel'],
+        'subsystems_index': gov_docs['subsystems_index_rel'],
+        'subsystems_count': len(gov_docs['subsystems']),
+        'agent_setup': gov_docs['agent_setup_rels'],
+        'lessons_lines': lessons_info['lines'] if lessons_info else 0,
+        'lessons_bloat': lessons_info['bloat'] if lessons_info else False,
+        'promotion_candidates_count': len(lessons_info['promotion_candidates']) if lessons_info else 0,
+        'near_promotion_count': len(lessons_info['near_promotion']) if lessons_info else 0,
+        'watermark_commit': wm_commit,
+        'watermark_valid': wm_valid,
+        'watermark_commits_behind': wm_behind,
+    }
+
+
+def _parse_git_log_numstat_z(raw_bytes: bytes) -> list[dict]:
+    """解析 `git log --format=__CMT__%x1f%H%x1f%ct%x1f%s%x1f%b%x1f__NUMSTAT__ --numstat -z` 输出。"""
+    tokens = [t.decode('utf-8', errors='replace') for t in raw_bytes.split(b'\x00')]
+    commits: list[dict] = []
+    cur: dict | None = None
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        stripped = tok.lstrip('\n')
+        if stripped.startswith('__CMT__\x1f'):
+            parts = stripped.split('\x1f', 5)
+            if len(parts) >= 5:
+                cur = {
+                    'commit': parts[1],
+                    'short': parts[1][:10],
+                    'timestamp': int(parts[2]) if parts[2].isdigit() else 0,
+                    'subject': parts[3].strip(),
+                    'body': parts[4].strip(),
+                    'files': [],
+                }
+                commits.append(cur)
+            i += 1
+            continue
+        if cur is not None and '\t' in stripped:
+            cols = stripped.split('\t', 2)
+            if len(cols) == 3:
+                add_s, del_s, path_s = cols
+                added = int(add_s) if add_s.isdigit() else 0
+                deleted = int(del_s) if del_s.isdigit() else 0
+                if path_s == '' and i + 2 < n:
+                    # rename 格式: <add>\t<del>\t\0<old>\0<new>\0
+                    cur['files'].append({
+                        'path': tokens[i + 2],
+                        'old_path': tokens[i + 1],
+                        'added': added,
+                        'deleted': deleted,
+                    })
+                    i += 3
+                    continue
+                if path_s:
+                    cur['files'].append({
+                        'path': path_s,
+                        'old_path': None,
+                        'added': added,
+                        'deleted': deleted,
+                    })
+        i += 1
+    return commits
+
+
+def _scan_git_rework(
+    root: Path,
+    cfg: dict,
+    repo_filter: RepoFilter,
+    git_info: dict,
+    watermark_commit: str | None = None,
+    since: str | None = None,
+    scope_prefix: str | None = None,
+    max_commits: int = 500,
+) -> dict:
+    """扫描指定范围内的 git 历史，提取返工、revert、缺验证记录的大提交与绕过信号。"""
+    gov = cfg['governance']
+    window_sec = gov['rework_window_hours'] * 3600
+    large_threshold = gov['large_commit_lines']
+
+    out = {
+        'range': None,
+        'scanned_commits': 0,
+        'truncated': False,
+        'revert_commits': [],
+        'rapid_rework_clusters': [],
+        'large_commits_without_record': [],
+        'bypass_or_excuse_signals': [],
+        'ci_or_guard_followups': [],
+        'limitations': [],
+    }
+    if not git_info['has_head']:
+        out['limitations'].append('无 git HEAD，无法执行历史返工扫描')
+        return out
+
+    log_args = [
+        'log', '-n', str(max_commits + 1),
+        '--format=__CMT__%x1f%H%x1f%ct%x1f%s%x1f%b%x1f__NUMSTAT__',
+        '--numstat', '-z',
+    ]
+    if since:
+        log_args.append(f'--since={since}')
+        out['range'] = f'since={since}'
+    elif watermark_commit and _resolve_commit(root, watermark_commit):
+        log_args.append(f'{watermark_commit}..HEAD')
+        out['range'] = f'{watermark_commit[:10]}..HEAD'
+    else:
+        if watermark_commit:
+            out['limitations'].append(f'LESSONS.md 水位线提交 {watermark_commit} 无法解析，退回最近 7 天窗口')
+        log_args.append('--since=7.days')
+        out['range'] = 'since=7.days'
+
+    if scope_prefix:
+        log_args.extend(['--', scope_prefix])
+
+    res = _run_git(root, log_args, binary=True, timeout=30)
+    if not res or res.returncode != 0:
+        out['limitations'].append('git log 执行失败，无法完成返工扫描')
+        return out
+
+    commits = _parse_git_log_numstat_z(res.stdout)
+    if len(commits) > max_commits:
+        out['truncated'] = True
+        out['limitations'].append(f'扫描范围超过 {max_commits} 个提交，仅分析最近 {max_commits} 条（可用 --max-commits 调整）')
+        commits = commits[:max_commits]
+    out['scanned_commits'] = len(commits)
+
+    file_events: dict[str, list[dict]] = {}
+    rename_aliases: dict[str, str] = {}
+
+    # commits 为逆序（HEAD → 旧），向下遍历时动态反向传递 rename 映射，将历史路径统一归并到当前路径
+    for cmt in commits:
+        subject = cmt['subject']
+        body = cmt['body']
+        full_text = f'{subject}\n{body}' if body else subject
+        is_revert = bool(REVERT_RE.search(full_text))
+        is_fix = bool(FIX_SUBJECT_RE.search(subject)) or is_revert
+
+        if is_revert:
+            out['revert_commits'].append({
+                'commit': cmt['short'],
+                'timestamp': cmt['timestamp'],
+                'subject': subject,
+            })
+
+        matched_bypass = [label for pat, label in BYPASS_PATTERNS if pat.search(full_text)]
+        if matched_bypass:
+            out['bypass_or_excuse_signals'].append({
+                'commit': cmt['short'],
+                'timestamp': cmt['timestamp'],
+                'subject': subject,
+                'signals': matched_bypass,
+            })
+
+        if CI_FOLLOWUP_RE.search(subject):
+            out['ci_or_guard_followups'].append({
+                'commit': cmt['short'],
+                'timestamp': cmt['timestamp'],
+                'subject': subject,
+            })
+
+        code_churn = 0
+        for fentry in cmt['files']:
+            raw_path = fentry['path']
+            old_path = fentry.get('old_path')
+            if not raw_path:
+                continue
+            current_path = rename_aliases.get(raw_path, raw_path)
+            if old_path:
+                rename_aliases[old_path] = current_path
+            fpath = current_path
+            if scope_prefix and not _path_in_scope(fpath, scope_prefix):
+                continue
+            if is_excluded_rel_path(fpath, repo_filter):
+                continue
+            if fpath == 'AGENTS.md' or fpath.endswith('/AGENTS.md') or is_governance_doc_rel(fpath, cfg):
+                continue
+            fname = Path(fpath).name
+            ext = Path(fpath).suffix.lower()
+            if fname in LOCK_OR_GENERATED_NAMES:
+                continue
+            is_code_or_config = (
+                ext not in DOC_OR_DATA_EXTS
+                and (
+                    is_source_file(fname)
+                    or bool(TEST_NAME_RE.match(fname))
+                    or ext in SCRIPT_EXTS
+                    or ext in ('.yml', '.yaml', '.toml', '.mjs', '.cjs', '.sql')
+                    or fname in MANIFEST_FILES
+                )
+            )
+            if is_code_or_config:
+                code_churn += fentry['added'] + fentry['deleted']
+            if is_source_file(fname):
+                file_events.setdefault(fpath, []).append({
+                    'commit': cmt['short'],
+                    'timestamp': cmt['timestamp'],
+                    'subject': subject,
+                    'is_fix': is_fix,
+                })
+
+        if code_churn >= large_threshold and (not body or not VERIFICATION_RECORD_RE.search(body)):
+            out['large_commits_without_record'].append({
+                'commit': cmt['short'],
+                'timestamp': cmt['timestamp'],
+                'subject': subject,
+                'changed_lines': code_churn,
+                'empty_body': not bool(body),
+            })
+
+    # 识别 rework_window_hours 窗口内同一源文件的快速返工聚类
+    clusters = []
+    for fpath, events in sorted(file_events.items()):
+        if len(events) < 2:
+            continue
+        events_asc = sorted(events, key=lambda e: e['timestamp'])
+        cluster: list[dict] = [events_asc[0]]
+        for ev in events_asc[1:]:
+            if ev['timestamp'] - cluster[-1]['timestamp'] <= window_sec:
+                cluster.append(ev)
+            else:
+                if len(cluster) >= 2 and any(e['is_fix'] for e in cluster[1:]):
+                    span_h = round((cluster[-1]['timestamp'] - cluster[0]['timestamp']) / 3600, 1)
+                    clusters.append({
+                        'file': fpath,
+                        'commit_count': len(cluster),
+                        'span_hours': span_h,
+                        'commits': [{'commit': e['commit'], 'subject': e['subject']} for e in cluster],
+                    })
+                cluster = [ev]
+        if len(cluster) >= 2 and any(e['is_fix'] for e in cluster[1:]):
+            span_h = round((cluster[-1]['timestamp'] - cluster[0]['timestamp']) / 3600, 1)
+            clusters.append({
+                'file': fpath,
+                'commit_count': len(cluster),
+                'span_hours': span_h,
+                'commits': [{'commit': e['commit'], 'subject': e['subject']} for e in cluster],
+            })
+    clusters.sort(key=lambda c: (c['commit_count'], -c['span_hours']), reverse=True)
+    out['rapid_rework_clusters'] = clusters[:30]
+    return out
+
+
+def compute_retro_scan(
+    root: Path,
+    since: str | None = None,
+    scope: str | None = None,
+    max_commits: int = 500,
+    config_path: Path | None = None,
+) -> dict:
+    """进化慢环确定性扫描：解析 LESSONS.md 状态 + 挖掘 git 历史返工与绕过信号。"""
+    root = root.resolve()
+    cfg = load_config(root, config_path)
+    repo_filter = RepoFilter(root, cfg)
+    scope_prefix = _normalize_scope_prefix(root, scope)
+    git_info = get_git_status_info(root)
+    gov_docs = discover_governance_docs(root, cfg)
+
+    lessons = (
+        parse_lessons_file(gov_docs['lessons'], cfg)
+        if gov_docs['lessons'] is not None
+        else {
+            'exists': False,
+            'lines': 0,
+            'max_lines': cfg['governance']['lessons_max_lines'],
+            'bloat': False,
+            'watermark': None,
+            'active_count': 0,
+            'archived_count': 0,
+            'promotion_threshold': cfg['governance']['promotion_threshold'],
+            'promotion_candidates': [],
+            'near_promotion': [],
+        }
+    )
+    wm_commit = lessons['watermark']['commit'] if lessons.get('watermark') else None
+    rework = _scan_git_rework(
+        root,
+        cfg,
+        repo_filter,
+        git_info,
+        watermark_commit=wm_commit,
+        since=since,
+        scope_prefix=scope_prefix,
+        max_commits=max_commits,
+    )
+    gov_summary = _build_governance_summary(root, cfg, gov_docs, git_info)
+    recommended_watermark = _get_head_watermark(root) if git_info['has_head'] else None
+
+    return {
+        'root': str(root),
+        'scope': scope_prefix or '.',
+        'git': git_info,
+        'governance': gov_summary,
+        'lessons': lessons,
+        'rework': rework,
+        'recommended_watermark': recommended_watermark,
+    }
+
+
+def _normalize_raw_paths(root: Path, raw_paths: list[str] | None) -> list[str]:
+    """将 --paths 参数展开为相对仓库根的 posix 路径列表。"""
+    out: list[str] = []
+    if not raw_paths:
+        return out
+    for item in raw_paths:
+        for part in item.split(','):
+            token = part.strip()
+            if not token:
+                continue
+            cand = Path(token)
+            resolved = (cand if cand.is_absolute() else root / cand).resolve()
+            if resolved == root:
+                if '.' not in out:
+                    out.append('.')
+            elif resolved.is_relative_to(root):
+                rel = resolved.relative_to(root).as_posix()
+                if rel not in out:
+                    out.append(rel)
+    return out
+
+
+def compute_pulse(
+    root: Path,
+    stage: str = 'post_edit',
+    raw_paths: list[str] | None = None,
+    scope: str | None = None,
+    config_path: Path | None = None,
+) -> dict:
+    """Harness 自主感知统一引擎：根据当前阶段与变更路径决定静默跳过或输出确定性行动清单。"""
+    root = root.resolve()
+    cfg = load_config(root, config_path)
+    repo_filter = RepoFilter(root, cfg)
+    scope_prefix = _normalize_scope_prefix(root, scope)
+    git_info = get_git_status_info(root)
+    gov_docs = discover_governance_docs(root, cfg)
+    autonomy = cfg['governance']['autonomy']
+    all_docs, _, doc_dirs = _collect_doc_index(root, repo_filter)
+    mapping_rules = parse_mapping_tables(root, all_docs, cfg)
+    subsystem_index = _build_subsystem_source_index(root, gov_docs, repo_filter)
+    rel_paths = _normalize_raw_paths(root, raw_paths)
+
+    def resolve_autonomy(policy_key: str) -> str | None:
+        mode = autonomy.get(policy_key, 'propose')
+        if mode == 'off':
+            return None
+        return 'auto_apply' if mode == 'auto' else 'propose'
+
+    entry_docs = [
+        p for p in (
+            'AGENTS.md' if gov_docs['has_root_agents'] else None,
+            gov_docs['lessons_rel'],
+            gov_docs['standards_rel'],
+            gov_docs['subsystems_index_rel'],
+            gov_docs['contributors_rel'],
+        )
+        if p is not None
+    ]
+
+    actions: list[dict] = []
+
+    def add_action(
+        kind: str,
+        policy_key: str,
+        priority: str,
+        reason: str,
+        targets: list[str],
+        read_ref: str,
+    ) -> None:
+        mode = resolve_autonomy(policy_key)
+        if mode is None:
+            return
+        actions.append({
+            'kind': kind,
+            'autonomy': mode,
+            'priority': priority,
+            'reason': reason,
+            'targets': targets,
+            'read_ref': read_ref,
+        })
+
+    # 1. stage=start：纯高速路由，给出本任务必读上下文，不打断主任务
+    if stage == 'start':
+        relevant_docs: list[str] = list(entry_docs)
+        probe_paths = list(rel_paths)
+        if scope_prefix and scope_prefix not in probe_paths:
+            probe_paths.append(scope_prefix)
+        for p in probe_paths:
+            if p == '.':
+                continue
+            anc = nearest_agents_doc(p, doc_dirs.keys())
+            if anc is not None and doc_dirs[anc] not in relevant_docs:
+                relevant_docs.append(doc_dirs[anc])
+            for sdoc in _match_subsystem_links(p, subsystem_index):
+                if sdoc not in relevant_docs:
+                    relevant_docs.append(sdoc)
+            for rule in mapping_rules:
+                if any(pat['regex'].match(p) for pat in rule['patterns']):
+                    for td in rule['targets']:
+                        if (root / td).is_file() and td not in relevant_docs:
+                            relevant_docs.append(td)
+        return {
+            'root': str(root),
+            'stage': stage,
+            'tier': gov_docs['inferred_tier'],
+            'autonomy': autonomy,
+            'silent': True,
+            'bootstrap_deferred': not gov_docs['has_root_agents'],
+            'entry_docs': entry_docs,
+            'relevant_docs': relevant_docs,
+            'actions': [],
+        }
+
+    # 2. 收集本轮受影响路径（post_edit / pre_commit / periodic）
+    local_changes, _ = _collect_local_changes(root, git_info['has_head'], repo_filter) if git_info['is_git_repo'] else ([], [])
+    effective_changes: list[dict] = []
+    seen_change_paths: set[str] = set()
+
+    for ch in local_changes:
+        p = ch['new_path']
+        if scope_prefix and not _path_in_scope(p, scope_prefix):
+            continue
+        if rel_paths and not any(p == rp or p.startswith(rp + '/') or rp == '.' for rp in rel_paths):
+            continue
+        effective_changes.append(ch)
+        seen_change_paths.add(p)
+
+    for rp in rel_paths:
+        if rp == '.' or rp in seen_change_paths or is_excluded_rel_path(rp, repo_filter):
+            continue
+        if (root / rp).is_dir():
+            for current, dirs, files in os.walk(root / rp, followlinks=False):
+                base = Path(current)
+                dirs[:] = [d for d in dirs if not repo_filter.is_struct_prunable(base, d)]
+                for fn in files:
+                    rel_f = (base / fn).relative_to(root).as_posix()
+                    if rel_f not in seen_change_paths:
+                        effective_changes.append({'status': 'M', 'old_path': None, 'new_path': rel_f, 'is_submodule': False})
+                        seen_change_paths.add(rel_f)
+        else:
+            effective_changes.append({'status': 'M', 'old_path': None, 'new_path': rp, 'is_submodule': False})
+            seen_change_paths.add(rp)
+
+    substantive_sources = [
+        ch['new_path'] for ch in effective_changes
+        if is_source_file(Path(ch['new_path']).name) or Path(ch['new_path']).name in MANIFEST_FILES
+    ]
+    lessons_touched = bool(gov_docs['lessons_rel'] and gov_docs['lessons_rel'] in seen_change_paths)
+
+    # 2a. 冷启动 Lite 顺手建档（仅当尚未有根 AGENTS.md 且本轮有实质源码改动或处于 pre_commit/periodic）
+    if not gov_docs['has_root_agents'] and (substantive_sources or stage in ('pre_commit', 'periodic')):
+        add_action(
+            'bootstrap_root_map',
+            'doc_sync',
+            'medium',
+            '仓库尚无根 AGENTS.md，可顺手基于已验证的真实命令与边界生成精简 Lite 根篇',
+            ['AGENTS.md'],
+            'references/templates.md',
+        )
+
+    # 2b. 增量/全仓文档与结构校验
+    check_paths = None if stage == 'periodic' else (rel_paths if rel_paths else ([scope_prefix] if scope_prefix else (sorted(seen_change_paths) if seen_change_paths else None)))
+    if stage == 'periodic' or check_paths or gov_docs['has_root_agents']:
+        check_res = run_check(
+            root,
+            structure=True,
+            raw_paths=check_paths,
+            config_path=config_path,
+        )
+    else:
+        check_res = {'errors': [], 'warnings': [], 'structure': []}
+
+    if check_res['errors']:
+        err_docs = sorted({e.get('doc', 'AGENTS.md') for e in check_res['errors'] if e.get('kind') != 'no_docs'})
+        if err_docs:
+            add_action(
+                'fix_doc_errors',
+                'doc_sync',
+                'high',
+                f'发现 {len(check_res["errors"])} 项文档链接或可达性错误',
+                err_docs,
+                'references/sync-routing.md',
+            )
+
+    # 2c. 漂移同步路由
+    drift_docs: dict[str, set[str]] = {}
+    touched_in_turn = {
+        ch['new_path'] for ch in effective_changes
+        if ch['new_path'] == 'AGENTS.md'
+        or ch['new_path'].endswith('/AGENTS.md')
+        or is_governance_doc_rel(ch['new_path'], cfg)
+    }
+    if stage == 'periodic':
+        plan = compute_sync_plan(root, scope=scope_prefix, config_path=config_path)
+        for t in plan['targets']:
+            if not t['outside_scope']:
+                drift_docs.setdefault(t['doc'], set()).update(t['reasons'])
+    elif effective_changes and (gov_docs['has_root_agents'] or gov_docs['subsystems']):
+        ancestor_counts: dict[str, int] = {}
+        for ch in effective_changes:
+            p = ch['new_path']
+            if p in touched_in_turn:
+                continue
+            for doc_rel, reason, _ in _route_change_signals(
+                ch, root, doc_dirs, mapping_rules,
+                include_ancestor_signal=False,
+                subsystem_index=subsystem_index,
+            ):
+                if doc_rel not in touched_in_turn:
+                    drift_docs.setdefault(doc_rel, set()).add(reason)
+            if stage == 'pre_commit' and is_source_file(Path(p).name):
+                anc = nearest_agents_doc(p, doc_dirs.keys())
+                if anc is not None and doc_dirs[anc] not in touched_in_turn:
+                    ancestor_counts[doc_dirs[anc]] = ancestor_counts.get(doc_dirs[anc], 0) + 1
+        for doc_rel, cnt in ancestor_counts.items():
+            if cnt >= 2:
+                drift_docs.setdefault(doc_rel, set()).add(f'multi_file_edit({cnt})')
+
+    for st in check_res['structure']:
+        if st['kind'] != 'stale_path':
+            continue
+        if stage == 'periodic' or st['path'] in touched_in_turn:
+            drift_docs.setdefault(st['path'], set()).add('stale_path')
+            continue
+        # 增量阶段仅当失效断言路径与本轮变更路径重叠时才触发 sync_docs，防止存量文档债务在无关编辑时反复弹窗
+        tgt = st.get('target', '').removeprefix('./').removeprefix('/').rstrip('/')
+        if tgt and any(
+            cp == tgt or cp.startswith(tgt + '/') or tgt.startswith(cp + '/')
+            for cp in seen_change_paths
+        ):
+            drift_docs.setdefault(st['path'], set()).add('stale_path')
+
+    if drift_docs:
+        add_action(
+            'sync_docs',
+            'doc_sync',
+            'high',
+            f'{len(drift_docs)} 篇地图/子系统文档命中本轮变更信号，需核查并同步最小契约差异',
+            sorted(drift_docs.keys()),
+            'references/sync-routing.md',
+        )
+
+    # 2d. L1 目录布局/扇出信号（始终走 restructure 策略，默认 propose）
+    struct_signals = [
+        s for s in check_res['structure']
+        if s['kind'] in ('file_fanout', 'dir_fanout', 'root_clutter', 'lonely_dir', 'shell_dir')
+    ]
+    if struct_signals:
+        add_action(
+            'propose_restructure',
+            'restructure',
+            'low',
+            f'检测到 {len(struct_signals)} 处目录布局/扇出信号（仅评估或提案，严禁未经批准 git mv）',
+            sorted({s['path'] for s in struct_signals}),
+            'references/layout.md',
+        )
+
+    # 2e. 进化慢环触发（仅在 periodic、pre_commit、或 post_edit 涉及实质源码/LESSONS 时评估，纯改 README 不打扰）
+    should_check_slow_loop = (
+        stage in ('pre_commit', 'periodic')
+        or bool(substantive_sources)
+        or lessons_touched
+    )
+    gov_summary = _build_governance_summary(root, cfg, gov_docs, git_info)
+    retro_summary: dict | None = None
+
+    if should_check_slow_loop:
+        lessons_info = parse_lessons_file(gov_docs['lessons'], cfg) if gov_docs['lessons'] is not None else None
+        if lessons_info and lessons_info['promotion_candidates']:
+            titles = [c['title'] for c in lessons_info['promotion_candidates'][:5]]
+            add_action(
+                'promote_lessons',
+                'lessons_evolution',
+                'high',
+                f'LESSONS.md 有 {len(lessons_info["promotion_candidates"])} 条教训达到三振晋升阈值（≥{lessons_info["promotion_threshold"]}×），需晋升至 {cfg["governance"]["standards_file"]}',
+                titles,
+                'references/evolution-loop.md',
+            )
+            add_action(
+                'escalate_guard',
+                'global_guard',
+                'medium',
+                '评估已晋升或高频复发规则是否可下沉为 L2 确定性守卫测试（含 Twin Guard）',
+                titles,
+                'references/constraints.md',
+            )
+
+        if lessons_info and lessons_info['bloat']:
+            add_action(
+                'compact_lessons',
+                'lessons_evolution',
+                'medium',
+                f'{gov_docs["lessons_rel"]} 已达 {lessons_info["lines"]} 行（预算 {lessons_info["max_lines"]} 行），建议执行约束 GC 与历史流水压实',
+                [gov_docs['lessons_rel']],
+                'references/evolution-loop.md',
+            )
+
+        interval = cfg['governance']['retro_commit_interval']
+        behind = gov_summary['watermark_commits_behind']
+        if stage == 'periodic':
+            retro = compute_retro_scan(root, scope=scope_prefix, config_path=config_path)
+            retro_summary = {
+                'scanned_commits': retro['rework']['scanned_commits'],
+                'reverts': len(retro['rework']['revert_commits']),
+                'rework_clusters': len(retro['rework']['rapid_rework_clusters']),
+                'large_no_record': len(retro['rework']['large_commits_without_record']),
+                'bypass_signals': len(retro['rework']['bypass_or_excuse_signals']),
+            }
+            if (
+                retro['rework']['revert_commits']
+                or retro['rework']['rapid_rework_clusters']
+                or retro['rework']['bypass_or_excuse_signals']
+                or retro['rework']['large_commits_without_record']
+            ):
+                add_action(
+                    'run_retro',
+                    'lessons_evolution',
+                    'medium',
+                    f'近期历史检出返工/绕过信号（revert={retro_summary["reverts"]}, 返工簇={retro_summary["rework_clusters"]}, 缺记录大提交={retro_summary["large_no_record"]}, 绕过={retro_summary["bypass_signals"]}）',
+                    [gov_docs['lessons_rel'] or cfg['governance']['lessons_file']],
+                    'references/evolution-loop.md',
+                )
+        elif behind is not None and behind >= interval:
+            add_action(
+                'run_retro',
+                'lessons_evolution',
+                'medium',
+                f'距上次复盘水位线已新增 {behind} 个提交（阈值 {interval}），建议执行增量复盘',
+                [gov_docs['lessons_rel'] or cfg['governance']['lessons_file']],
+                'references/evolution-loop.md',
+            )
+        elif git_info['has_head'] and substantive_sources:
+            # 轻量快查最近 5 个提交中是否刚发生 revert 或对当前改动文件的 48h 返工
+            quick_rework = _scan_git_rework(
+                root, cfg, repo_filter, git_info,
+                since=f'{cfg["governance"]["rework_window_hours"]}.hours',
+                scope_prefix=scope_prefix,
+                max_commits=10,
+            )
+            touched_set = set(substantive_sources)
+            hit_clusters = [c for c in quick_rework['rapid_rework_clusters'] if c['file'] in touched_set]
+            if hit_clusters or quick_rework['revert_commits']:
+                add_action(
+                    'record_lesson',
+                    'lessons_evolution',
+                    'medium',
+                    f'检测到近期返工/回退信号（同文件返工={len(hit_clusters)}, revert={len(quick_rework["revert_commits"])}），请核查根因并沉淀至 {cfg["governance"]["lessons_file"]}',
+                    [c['file'] for c in hit_clusters] or [r['commit'] for r in quick_rework['revert_commits'][:3]],
+                    'references/evolution-loop.md',
+                )
+
+    return {
+        'root': str(root),
+        'stage': stage,
+        'tier': gov_docs['inferred_tier'],
+        'autonomy': autonomy,
+        'silent': len(actions) == 0,
+        'entry_docs': entry_docs,
+        'governance': gov_summary,
+        'retro_summary': retro_summary,
+        'actions': actions,
     }
 
 
@@ -1005,18 +2016,25 @@ def compute_ci_check(
     diff_base, changed_entries, git_error = _collect_ci_diff(root, chosen_base, head_ref)
     git_errors = [{'kind': 'git_diff', 'message': git_error}] if git_error else []
     check_res = {'errors': [], 'warnings': [], 'structure': []}
+    cfg = load_config(root, config_path)
+    repo_filter = RepoFilter(root, cfg)
+    doc_dirs: dict[str, str] = {}
+    mapping_rules: list[dict] = []
+    subsystem_index: tuple[dict[str, list[str]], dict[str, list[str]]] = ({}, {})
     if not git_error:
         check_res = run_check(root, structure=True, config_path=config_path)
         if changed_entries:
-            cfg = load_config(root, config_path)
-            repo_filter = RepoFilter(root, cfg)
             all_docs, _, doc_dirs = _collect_doc_index(root, repo_filter)
-            mapping_rules = parse_mapping_tables(root, all_docs)
+            gov_docs = discover_governance_docs(root, cfg)
+            mapping_rules = parse_mapping_tables(root, all_docs, cfg)
+            subsystem_index = _build_subsystem_source_index(root, gov_docs, repo_filter)
     stale_paths = [s for s in check_res['structure'] if s['kind'] == 'stale_path']
 
     touched_docs = {
         e['new_path'] for e in changed_entries
-        if e['new_path'] == 'AGENTS.md' or e['new_path'].endswith('/AGENTS.md')
+        if e['new_path'] == 'AGENTS.md'
+        or e['new_path'].endswith('/AGENTS.md')
+        or is_governance_doc_rel(e['new_path'], cfg)
     }
     expected_sync: dict[str, set[str]] = {}
 
@@ -1026,7 +2044,11 @@ def compute_ci_check(
         new_p = entry['new_path']
         if new_p in touched_docs or is_excluded_rel_path(new_p, repo_filter):
             continue
-        for doc_rel, reason, _ in _route_change_signals(entry, root, doc_dirs, mapping_rules, include_ancestor_signal=False):
+        for doc_rel, reason, _ in _route_change_signals(
+            entry, root, doc_dirs, mapping_rules,
+            include_ancestor_signal=False,
+            subsystem_index=subsystem_index,
+        ):
             expected_sync.setdefault(doc_rel, set()).add(reason)
 
     unsynced_docs = [
@@ -1114,6 +2136,89 @@ def _print_audit_metrics_text(metrics: dict) -> None:
         sig = ', '.join(row['signals']) if row['signals'] else '-'
         has_doc = 'Y' if row['has_doc'] else 'N'
         print(f'| {row["dir"]} | {row["weighted_loc"]} | {row["direct_sources"]} | {row["direct_child_dirs"]} | {has_doc} | {sig} |')
+    gov = metrics.get('governance')
+    if gov:
+        print(
+            f'\n[约束与治理摘要] tier={gov["tier"]} | subsystems={gov["subsystems_count"]} | '
+            f'lessons={gov["lessons_lines"]}行(bloat={gov["lessons_bloat"]}) | '
+            f'待晋升={gov["promotion_candidates_count"]} | 水位线滞后={gov["watermark_commits_behind"]}'
+        )
+
+
+def _print_retro_scan_text(res: dict) -> None:
+    gov = res['governance']
+    les = res['lessons']
+    rw = res['rework']
+    print(f'=== retro-scan ({res["root"]} | scope={res["scope"]} | tier={gov["tier"]} | range={rw["range"]}) ===')
+    for lim in [*res['git']['limitations'], *rw['limitations']]:
+        print(f'  [limit] {lim}')
+    if les['exists']:
+        wm = les['watermark']['commit'][:10] if les['watermark'] else 'NONE'
+        bloat_tag = ' [BLOAT]' if les['bloat'] else ''
+        print(
+            f'\n[LESSONS.md] {les["lines"]}/{les["max_lines"]} 行{bloat_tag} | '
+            f'watermark={wm} | active={les["active_count"]} | archived={les["archived_count"]}'
+        )
+        if les['promotion_candidates']:
+            print(f'  [待晋升（Seen ≥ {les["promotion_threshold"]}× 不同日期）]')
+            for item in les['promotion_candidates']:
+                print(f'    - L{item["line"]} ({item["distinct_days"]}d): {item["title"]}')
+        if les['near_promotion']:
+            print('  [观察名单（差 1 次达到晋升）]')
+            for item in les['near_promotion'][:10]:
+                print(f'    - L{item["line"]} ({item["distinct_days"]}d): {item["title"]}')
+    else:
+        print('\n[LESSONS.md] 尚未建立（将在出现真实返工/纠错时自动生长）')
+
+    print(
+        f'\n[Git 返工与绕过扫描] scanned={rw["scanned_commits"]} | '
+        f'reverts={len(rw["revert_commits"])} | rework_clusters={len(rw["rapid_rework_clusters"])} | '
+        f'large_no_record={len(rw["large_commits_without_record"])} | '
+        f'bypass={len(rw["bypass_or_excuse_signals"])} | ci_followups={len(rw["ci_or_guard_followups"])}'
+    )
+    if rw['revert_commits']:
+        print('  [Revert 提交]')
+        for c in rw['revert_commits'][:10]:
+            print(f'    - {c["commit"]} {c["subject"]}')
+    if rw['rapid_rework_clusters']:
+        print('  [短时同文件返工簇]')
+        for cl in rw['rapid_rework_clusters'][:10]:
+            shas = ', '.join(c['commit'] for c in cl['commits'][:4])
+            print(f'    - {cl["file"]}: {cl["commit_count"]} 次 / {cl["span_hours"]}h ({shas})')
+    if rw['bypass_or_excuse_signals']:
+        print('  [疑似逃避/绕过信号]')
+        for b in rw['bypass_or_excuse_signals'][:10]:
+            print(f'    - {b["commit"]} [{",".join(b["signals"])}] {b["subject"]}')
+    if rw['large_commits_without_record']:
+        print('  [缺少验证记录的大提交]')
+        for lg in rw['large_commits_without_record'][:10]:
+            print(f'    - {lg["commit"]} ({lg["changed_lines"]} 行) {lg["subject"]}')
+    if res['recommended_watermark']:
+        print(f'\n推荐新水位线: {res["recommended_watermark"]}')
+
+
+def _print_pulse_text(res: dict) -> None:
+    if res['stage'] == 'start':
+        print(f'=== pulse (stage=start | tier={res["tier"]}) ===')
+        if res['relevant_docs']:
+            print('本任务优先阅读:')
+            for d in res['relevant_docs']:
+                print(f'  - {d}')
+        elif res.get('bootstrap_deferred'):
+            print('尚无 AGENTS.md；正常推进任务，完成实质改动后再自动顺手落精简根篇。')
+        return
+    if res['silent']:
+        print(f'=== pulse (stage={res["stage"]} | tier={res["tier"]}) === SILENT (0 actions)')
+        return
+    print(f'=== pulse (stage={res["stage"]} | tier={res["tier"]} | actions={len(res["actions"])}) ===')
+    for act in res['actions']:
+        tag = 'AUTO' if act['autonomy'] == 'auto_apply' else 'PROPOSE'
+        targets = ', '.join(act['targets'][:5])
+        extra = f' ...(+{len(act["targets"]) - 5})' if len(act['targets']) > 5 else ''
+        print(f'  [{tag}][{act["priority"]}] {act["kind"]}: {act["reason"]}')
+        if targets:
+            print(f'    目标: {targets}{extra}')
+        print(f'    参考: {act["read_ref"]}')
 
 
 def _print_ci_check_text(res: dict, fmt: str) -> None:
@@ -1150,9 +2255,25 @@ def _print_ci_check_text(res: dict, fmt: str) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='agents_map_tools.sh',
-        description='AGENTS Map 确定性工程工具链（sync-plan / audit-metrics / ci-check）。',
+        description='AGENTS Map 确定性工程工具链（pulse / retro-scan / sync-plan / audit-metrics / ci-check）。',
     )
     sub = parser.add_subparsers(dest='command', required=True)
+
+    p_pulse = sub.add_parser('pulse', help='Harness 自主感知引擎：一次判断静默跳过或输出 auto_apply/propose 动作')
+    p_pulse.add_argument('repo_root', nargs='?', default='.', help='目标仓库根目录')
+    p_pulse.add_argument('--stage', choices=('start', 'post_edit', 'pre_commit', 'periodic'), default='post_edit', help='生命周期阶段')
+    p_pulse.add_argument('--paths', action='append', default=[], help='本轮触及路径（可重复或逗号分隔）')
+    p_pulse.add_argument('--scope', default=None, help='限定子目录作用域')
+    p_pulse.add_argument('--config', type=Path, default=None, help='显式指定 .agents-map.json 路径')
+    p_pulse.add_argument('--json', action='store_true', help='输出 JSON 格式')
+
+    p_retro = sub.add_parser('retro-scan', help='进化慢环扫描：解析 LESSONS.md 三振待晋升/膨胀并挖掘 git 返工信号')
+    p_retro.add_argument('repo_root', nargs='?', default='.', help='目标仓库根目录')
+    p_retro.add_argument('--since', default=None, help='显式覆盖水位线的时间窗口（如 7.days）')
+    p_retro.add_argument('--scope', default=None, help='仅扫描指定子目录')
+    p_retro.add_argument('--max-commits', type=int, default=500, help='最多扫描提交数（默认 500）')
+    p_retro.add_argument('--config', type=Path, default=None, help='显式指定 .agents-map.json 路径')
+    p_retro.add_argument('--json', action='store_true', help='输出 JSON 格式')
 
     p_sync = sub.add_parser('sync-plan', help='生成基于独立基线与三层信号 1/2 的同步计划')
     p_sync.add_argument('repo_root', nargs='?', default='.', help='目标仓库根目录')
@@ -1188,6 +2309,34 @@ def main(argv: list[str] | None = None) -> int:
     if not root.is_dir():
         print(f'错误: 目录不存在: {root}', file=sys.stderr)
         return 2
+
+    if args.command == 'pulse':
+        res = compute_pulse(
+            root,
+            stage=args.stage,
+            raw_paths=args.paths,
+            scope=args.scope,
+            config_path=args.config,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            _print_pulse_text(res)
+        return 0
+
+    if args.command == 'retro-scan':
+        res = compute_retro_scan(
+            root,
+            since=args.since,
+            scope=args.scope,
+            max_commits=args.max_commits,
+            config_path=args.config,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            _print_retro_scan_text(res)
+        return 0
 
     if args.command == 'sync-plan':
         plan = compute_sync_plan(root, scope=args.scope, base_ref=args.base, config_path=args.config)
