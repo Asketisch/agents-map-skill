@@ -159,6 +159,14 @@ walk(节点=仓库根):
 2. **Phase 2(局部下钻)**:按业务域或目录分批执行 `/agents-map init <subdir>`,由近及远补齐有独立约束的叶子篇,并视需要把组内细粒度映射表写回对应组篇。
 3. **验证口径**:每批建档结束后立刻跑 `bash <skill-dir>/scripts/check_agents_docs.sh <repo>`,确保全图可达、无死链后再进下一批。
 
+## 纵向目录篇（`AGENTS.md`）与横向子系统篇（`docs/subsystems/`）的分工
+
+两类文档正交互补，**不重复描述同一事实**：
+
+- **纵向目录篇（`AGENTS.md`）**：按代码目录树生长，承载单个目录/模块的本地文件导航、模块内隐性契约、依赖禁忌与子节点路由。
+- **横向子系统篇（`docs/subsystems/<name>.md`）**：当一项业务能力跨越 ≥3 个目录/包（或跨仓）协作（例如请求路由、插件运行时、认证与同步状态机），单目录 `AGENTS.md` 无法完整表达端到端路径时，抽出独立子系统参考，由 `docs/subsystems/README.md` 索引并在正文中直接链接到各处源码文件（`sync-plan` / `pulse` / `ci-check` 会通过源码链接自动反向路由漂移）。
+- **有机生长原则**：默认不在冷启动阶段预建空子篇或空子系统目录，而是在真实开发触及、或高变更/返工信号证明存在独立跨模块边界时顺势生长；`LESSONS.md` 与 `docs/code-standards.md` 的行数预算与压实 GC 规则见 [evolution-loop.md](evolution-loop.md)。
+
 ## 无 git / 全新项目
 
 init 只依赖文件系统,可跑。sync 的 churn 与锚点信号缺失 → 退化为 audit 式全量比对(代码实体集合 vs 文档登记集合的差集)。

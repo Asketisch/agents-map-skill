@@ -1,82 +1,86 @@
 ---
 name: agents-map
-description: 建立、同步或审计项目的分层 AGENTS.md 地图，按代码变更定位需要核查的文档，并为目录布局或代码放置问题提出有证据的重组方案。支持按子目录执行。也用于在同一轮新增多个源文件或包含源码的新目录后做增量结构检查。
+description: 为任意项目注入“四层约束倒金字塔 + 渐进式上下文地图 + 双环自进化”能力。无需用户手工运行 init/audit，Agent Harness 在正常进入项目开发、修改源文件/公开接口/跨模块契约、修复 Bug 验收测试、遭遇返工/回归/用户纠错、新增多文件或准备提交 PR 时自动感知并应用：按需读取 AGENTS.md/docs/subsystems/LESSONS.md/code-standards.md，执行反假绿验收，变更收尾用确定性 pulse 静默放行或自动同步漂移文档、沉淀错题、三振晋升永久规范、下沉 L2 守卫测试与压实 GC；也兼容显式 `/agents-map` 按需调用。
 ---
 
-# /agents-map
+# agents-map —— 自主约束与自进化环境协议
 
-维护**分层渐进式披露 AGENTS.md 体系**:根篇常驻上下文,层篇/目录篇与成员篇(包 / 模块 / 项目,随形态)按需下钻,系统级说明在 docs/。目标是让 Agent 按任务读到**准确的契约**,而不是靠 grep 全库拼凑可能错误的信息。文档体系之外,本 skill 同时治理**代码目录与位置**:audit 按位置清单核对代码是否住在对的地方,归位、重组与分层提案经批准后由 restructure 落地——目录结构承载细分,文档只做路由。
+通过 Skill 注入为任意代码库维护**四层约束倒金字塔**（L1 架构与目录边界 → L2 静态/AST/预算守卫 + Twin Guard → L3 反假绿验收与提交记录 → L4 渐进上下文路由）与**双时间尺度自进化闭环**（交付快环内嵌约束 + 进化慢环沉淀/三振晋升/软转硬/GC）。
 
-用法:`/agents-map [init|sync|audit|restructure] [scope_dir]` —— 模式参数可省略,由 Phase 0 自动推断(restructure 除外,永不自动推断);`scope_dir` 可选,用于在大型项目中将操作限定于特定子域目录。脚本均以本 skill 所在目录 `<skill-dir>/scripts/` 解析执行;项目级例外与阈值覆写保存在目标仓库 `.agents-map.json`。
+**无需用户手工执行 `init` / `audit` / `sync` / `retro`**：由 Agent Harness 在真实开发途中通过统一确定性探针 `<skill-dir>/scripts/agents_map_tools.sh pulse` 自主判断阶段——**无事完全静默，低风险自演化自动落地，高风险结构改造严守提案门禁**。项目级阈值、排除项与自主权限策略（`governance.autonomy`）保存在目标仓库 `.agents-map.json`。
 
-## 自动检测 —— 新增多文件
+## 渐进加载（按需读取，禁止一次全载）
 
-不经 `/agents-map`。同一轮新增了至少 2 个源文件,或新增了包含源码的子目录时执行。单个文件的修改、纯文档编辑、以及已经在走 init/sync/audit/restructure 的轮次不走这条路径。只跑脚本(传入本轮新增/改动路径 `--paths`,将诊断限定在受影响的路径),不预读 references/。
-
-```bash
-bash <skill-dir>/scripts/check_agents_docs.sh --structure --paths <path1,path2> <repo>
-```
-
-- 输出里没有 `[ERROR]`、`[warn]`、`[struct]`:立刻结束。不向用户汇报这次检查,不改 AGENTS.md,不写搬移提案。
-- 有上述标记:只把这些行报出来。扇出或位置信号需要展开时,再按 audit 的只读路径读 [layout.md](references/layout.md) 与 [splitting.md](references/splitting.md)。仍然不进入 restructure,除非用户明确批准。
-
-## 渐进加载
-
-本 skill 的重内容在 references/,**按需读取,不要一次全载**:
-
-| 何时读 | 文件 |
+| 何时读（含 `pulse` 输出的 `read_ref`） | 文件 |
 |---|---|
-| init、或 sync 中需新建篇时 | [references/templates.md](references/templates.md) |
-| init、audit 判形态/给拆分建议时 | [references/splitting.md](references/splitting.md) |
-| audit 做代码位置体检时 | [references/layout.md](references/layout.md) |
-| sync 时 | [references/sync-routing.md](references/sync-routing.md) |
-| audit 产出搬移提案并获批、或显式 restructure 时 | [references/restructure.md](references/restructure.md) |
+| 规划四层约束、评估软转硬（L2 守卫/Twin Guard）或挂载 Hook/CI 时 | [references/constraints.md](references/constraints.md) |
+| 首次建档根/组/目录 `AGENTS.md` 时 | [references/templates.md](references/templates.md) |
+| 首次生长 `LESSONS.md`、`docs/code-standards.md`、`docs/subsystems/`、`docs/contributors.md` 或 `.agents/setup` 时 | [references/constraint-templates.md](references/constraint-templates.md) |
+| 判断纵向目录篇与横向子系统篇拆分/合并时 | [references/splitting.md](references/splitting.md) |
+| 同步漂移的 `AGENTS.md` / `docs/subsystems/*.md` 或修复死链时 | [references/sync-routing.md](references/sync-routing.md) |
+| 发生返工/纠错、执行三振晋升、软转硬下沉、约束 GC 或推进水位线时 | [references/evolution-loop.md](references/evolution-loop.md) |
+| `pulse` 报目录扇出/错位等位置信号需要取证评估时 | [references/layout.md](references/layout.md) |
+| 搬移提案获逐目录批准后执行 `git mv` 时 | [references/restructure.md](references/restructure.md) |
 
-基础自检统一用 `<skill-dir>/scripts/check_agents_docs.sh`,确定性同步计划与审计指标用 `<skill-dir>/scripts/agents_map_tools.sh`。
+基础自检统一用 `<skill-dir>/scripts/check_agents_docs.sh`，感知、慢环扫描、同步路由与 CI 门禁统一用 `<skill-dir>/scripts/agents_map_tools.sh`。
 
-## Phase 0 —— 所有模式共享
+## 全生命周期自主运行协议（使用途中自动触发）
 
-1. **检查现状**:定位项目根、已有规则和指定的 `scope_dir`。需要判断项目形态或评估拆分时读 [splitting.md](references/splitting.md)。
-2. **模式推断**:检查所选范围及其祖先现有的 AGENTS.md。已有相关篇目时用 sync，尚未建档时用 init；audit 需显式指定；restructure 仅在用户显式发起或其前提案被批准后进入,永不自动推断。保留已有人工规则。
+### 1. 任务开始（Start —— 渐进读图，不盲目全库 grep）
 
-## 模式:init —— 首次生成 / 补齐缺失层
-
-1. 先检查已有规则、代码证据与 `check_agents_docs.sh --structure <repo>` 初筛信号,默认只建立简洁根篇；仅当子目录存在独立、可验证的操作约束或稳定的跨模块导航需求时才建立子篇。拆分建议说明原因。
-2. **大型项目分阶段建档**:当评估节点树 >20 篇或 >100k 加权代码量(且未指定 `scope_dir`)时,Phase 1 先完成根篇和有明确需求的一级路由，Phase 2 再按子域分批补充必要叶子篇。
-3. 参考 templates.md 自底向上组织内容(大型项目可将细粒度路由下沉至组篇),保留已有正确内容；仅记录真实存在的命令、契约和必要导航(反水词),语言跟随项目。
-4. 运行 `bash <skill-dir>/scripts/check_agents_docs.sh <repo>`,抽查关键断言和命令；报告未验证内容。
-5. 文件扇出或目录扇出在既有项目触发、但目标分组目录尚不存在时,init **不为虚构目录建篇**,只把 restructure 提案记入报告。
-
-## 模式:sync —— 按代码变更路由更新(先报告,后动手)
-
-1. 优先运行确定性路由工具(按 [sync-routing.md](references/sync-routing.md) 独立基线 + 信号 1/2 + 分级映射表汇总):
-   ```bash
-   bash <skill-dir>/scripts/agents_map_tools.sh sync-plan [--scope <scope_dir>] <repo>
-   ```
-   无可靠基线(浅克隆/无 git)时完整审查并报告覆盖限制。历史基线只是启发式,不能证明文档已同步。
-2. 工具自动排除构建产物及 submodule 内容并单独报告 submodule 指针变化与映射表腐烂行；对命中文档执行信号 3 断言核查。
-3. 路由并逐条报告“确定需要更新 / 建议审查 / 无法判断”,列出每篇基线和覆盖范围。指定作用域时,范围外的文档影响仅列入报告。未命中只能说“未发现可检测的漂移”。
-4. 按用户已授予的权限精确修改,保留正确内容。对每项记录已修改、确认无需修改或待处理及理由；核对报告事项并运行自检,不以原始 diff 信号消失作为收敛条件。
-
-## 模式:audit —— 健康报告(只读)
-
-不依赖 git diff,全量或按 `scope_dir` 局部体检:
+进入代码开发或排障任务时，先感知目标目录已有约束入口（或执行高速路由）：
 
 ```bash
-bash <skill-dir>/scripts/check_agents_docs.sh --structure [--paths <scope_dir>] <repo>   # 链接/行数/章节/索引闭合/CLAUDE冲突 + 位置初筛
-bash <skill-dir>/scripts/agents_map_tools.sh audit-metrics [--scope <scope_dir>] <repo>  # 高变更目录 × 文档新鲜度矩阵 + 加权代码量
+bash <skill-dir>/scripts/agents_map_tools.sh pulse --stage start --paths <target_paths> <repo>
 ```
 
-输出结构演进建议与证据；audit 全程只读,不创建或压实学习文件,也不移动代码。除 splitting.md 的拆分信号外,按 [layout.md](references/layout.md) 做**代码位置体检**:先产出位置清单(大仓按 `scope_dir` 聚焦),再逐信号判定(文件扇出 / 目录扇出 / 根目录杂物 / 错位文件 / 碎目录与壳目录 / 兄弟不对称 / 测试落点漂移 / 文档位置断言脱节)。文件扇出与目录扇出独立于加权代码量,用于指出应检查的位置。按任务组织导航,优先利用现有目录和稳定边界。证据支持搬移时，按 [restructure.md](references/restructure.md) §3 的格式报告目标位置、证据和风险，经用户批准后由 restructure 阶段执行。项目特定例外保留在目标项目 `.agents-map.json`;可泛化经验向 skill 维护者提出建议,由维护者审查后纳入。代码规模和行数仅为启发式,不构成必须拆分的理由。
+- 仓库已有约束文档：按返回清单**只读**根 `AGENTS.md`、命中的目录篇与 `docs/subsystems/*.md`、以及（若存在）`LESSONS.md` 与 `docs/code-standards.md`。
+- 仓库尚无 `AGENTS.md`：**不打断主任务**去铺重型文档；正常推进工作，等完成实质改动后再按 §3 顺手生长极简 Lite 根篇。
 
-## 阶段:restructure —— 代码搬移(仅经显式批准)
+### 2. 实现与验证中（Deliver —— 交付快环内嵌纪律）
 
-不由 Phase 0 推断进入;仅在 audit 提案被批准或用户显式 `/agents-map restructure` 时执行。按 [restructure.md](references/restructure.md) 的协议:取证(重组类聚类 / 分层类按现有子目录分组 / 归位类单文件举证)→ 提案等**逐目录批准** → 每簇一批纯 `git mv` 提交 + 构建测试(失败即 revert 并停止) → 文档树同轮跟随生长。sync 与 audit 本身永不移动代码。
+- **倒金字塔优先**：改动触及重复易错边界时，优先用 L1 清晰边界/类型封装与 L2 自动化守卫测试（含修改者必跑的 Twin Guard）消解风险，而不是只加注释或 prose。
+- **反“假绿”验收**：修复 Bug 时，回退/破坏修复逻辑运行新测试确认打出真实 `FAIL`（编译错或 skip 不算数），再恢复确认全绿。
+- **修一处查兄弟，不逃避门禁**：`git grep` 同类模式与调用方；不以“在 `main` 上也挂”“测试还在跑回头补上”或仅跑单个 `-run` 跳过所属包与跨包守卫测试；测试隔离真实环境与外网、退出前清理后台工作、`set -o pipefail` 并保留完整失败日志。
+- **真实记录**：提交 body 或任务汇报写清实际已跑完的命令与结果，未跑项显式声明。
 
-## 硬规则(全程适用)
+### 3. 变更收尾（Post-Edit / Pre-Commit —— 统一脉冲感知）
 
-- 不重写仍然准确的内容;不添加推测性文档;不含真实密钥。
-- 移动代码只发生在 restructure 阶段,且逐目录经用户明确批准;一个簇批次一个纯移动提交,随批构建+测试,失败即回滚该批;sync 永不移动代码。
-- submodule / 镜像目录里的 AGENTS.md 永不编辑。
-- 拿不准时报告待审；仅在内容确实需要更新时修改文档。
-- 与 CLAUDE.md 并存且矛盾时:推荐 CLAUDE.md 退化为指向 AGENTS.md 的一行指针(或 `@AGENTS.md` 导入),此建议写入报告,不自动改 CLAUDE.md。
+纯问答、纯单文件微调且未改契约/公开面时跳过。凡本轮涉及**公开面/跨模块契约改动、新增 ≥2 源文件、新增源码目录、首次在无地图仓库完成实质开发、或准备提交/发 PR**，执行单次高速探针：
+
+```bash
+bash <skill-dir>/scripts/agents_map_tools.sh pulse --stage post_edit --paths <changed_paths> <repo>
+```
+（提交/PR 前用 `--stage pre_commit`。）
+
+- **`SILENT`（`actions == []`）**：**立即静默结束**。不读 `references/`，不改文档，不向用户汇报这次检测。
+- **`AUTO`（`autonomy == auto_apply`）**：只读取该动作指定的 `read_ref`，按最小差异自动执行：
+  - `bootstrap_root_map`：按 [templates.md](references/templates.md) 落地精简 Lite 根 `AGENTS.md`（嵌入自维持协议，仅写已验证的真实命令与边界）；
+  - `sync_docs` / `fix_doc_errors`：同步已漂移的 `AGENTS.md` / `docs/subsystems/*.md`（纯内部重构未改契约时不机械改文）；
+  - `record_lesson` / `promote_lessons` / `compact_lessons` / `run_retro`：按 [evolution-loop.md](references/evolution-loop.md) 沉淀真实证据、三振自动晋升或压实 GC；
+  - 同任务作用域内的局部 L2 守卫/回归测试（`autonomy.local_guard == auto`）：随本轮补齐并通过反假绿验证。
+  - 执行完跑 `bash <skill-dir>/scripts/check_agents_docs.sh <repo>` 验绿，在主回复末尾用 **1–2 行极简附报**，不喧宾夺主。
+- **`PROPOSE`（`autonomy == propose`）**：**严禁擅自执行**，将带证据的简短提案附在回复末尾等用户确认：
+  - `propose_restructure`（L1 代码目录搬移 `git mv`）；
+  - `escalate_guard`（跨模块全局守卫改造、预算收紧）；
+  - 修改 `.github/` CI 工作流、现有非指针 `CLAUDE.md`、或新增 Full 档社区策略（`docs/contributors.md`）与 `.agents/setup`。
+
+### 4. 返工、纠错与有机进阶（Evolve —— 进化慢环）
+
+凡本轮开发途中发生**同问题返工、revert、漏改兄弟点位、测试假绿、或用户明确纠错**，即使 `pulse` 未触发周期阈值，也按 [evolution-loop.md](references/evolution-loop.md) 实时沉淀：
+
+- **有机生长**：首次返工/纠错自然长出 `LESSONS.md`；某类教训在 **≥3 个不同日期** 复发自然长出/晋升 `docs/code-standards.md` 并评估下沉 L2 守卫；跨 ≥3 目录的端到端状态流反复改动或出错时按需抽出 `docs/subsystems/<name>.md`；超 400 行或已被硬守卫接管时自动 GC 压实并成对保留失败回归夹具（Eval）。
+
+## 显式触发（可选兼容）
+
+用户仍可随时显式调用 `/agents-map [scope_dir]` 或自然语言要求全面建档、同步、体检、复盘或目录重组：
+- 全仓体检/复盘/同步规划：跑 `pulse --stage periodic [--scope <dir>]`，按需结合 `sync-plan`、`audit-metrics`（只读）与 `retro-scan`；
+- 兼容传统显式子参数 `init` / `sync` / `audit`（严格只读）/ `retro` / `restructure`（仅批准后执行 `git mv`）。
+
+## 硬规则（全程适用）
+
+- **静默优先与最小打扰**：`pulse` 无动作则 0 输出；自主更新绝不重写仍然准确的文档，不添加推测性契约，不含真实密钥。
+- **反编造与反假绿**：`LESSONS.md` 每条规则必须绑定真实 commit/事故/纠错证据；修复与新增守卫测试必须验证在旧代码/违规样本上真实 `FAIL`。
+- **代码搬移严格门禁**：移动代码（`git mv`）只发生在 [restructure.md](references/restructure.md) 协议下，且逐目录经用户明确批准、每簇纯移动提交并随批构建测试、失败即回滚；自主同步与体检永不擅自移动代码。
+- **只读边界**：submodule / 镜像目录里的 `AGENTS.md` 永不编辑。
+- **`CLAUDE.md` 共存规则**：`@AGENTS.md`（及可选 `@LESSONS.md`）视为合法精简指针；若与 `AGENTS.md` 存在实质内容冲突，仅建议退化为指针，不自动改写 `CLAUDE.md`。
